@@ -40,7 +40,7 @@
     flash: 0, nextLightning: 3.5, pulseT: 0, pulseV: 0,
     fig: { state: 'hidden', timer: 60, t: 0, x: 0, z: 0, variant: 0, approach: 0, spot: 0 },
     whistleCd: 0, // свист со стороны силуэта — не чаще раза в 2 минуты
-    ghostTimer: 100, // чужие шаги где-то рядом — случайно раз в ~2 минуты
+    ghostTimer: 100, // кто-то бегом догоняет сзади — случайно раз в ~2 минуты
     sensitivity: clamp((saved.sensitivity == null ? 100 : saved.sensitivity) / 100, 0.4, 2.4),
     fps: 60, frameMs: 16, cpuMs: 0, resScale: 1, loadScale: 1, adaptTimer: 3,
     nodes: null, nodeStats: null, renderStats: null, light: null,
@@ -395,11 +395,9 @@
     }
   }
 
-  // Чужие шаги: раз в ~2 минуты случайно кто-то проходит по пшенице позади или с одного из боков.
+  // Чужие шаги: раз в ~2 минуты кто-то бегом догоняет игрока сзади, обгоняет с одного из боков и удаляется.
   function ghostWalk() {
-    const side = Math.random() < 0.5 ? -1 : 1;
-    if (Math.random() < 0.42) audio.phantomWalk((Math.random() - 0.5) * 0.5, 1); // позади
-    else audio.phantomWalk(side * (0.55 + Math.random() * 0.3), 0.25 + Math.random() * 0.35); // сбоку
+    audio.phantomWalk(Math.random() < 0.5 ? -1 : 1, 1);
   }
   function updateGhostWalk(dt, active) {
     if (!active) return;
