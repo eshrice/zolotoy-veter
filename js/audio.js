@@ -237,14 +237,14 @@
     if (wet > 0.05) this._burst({ type: 'lowpass', freq: 520, q: 0.7, gain: 0.14 * vol * wet, dur: 0.16, attack: 0.01, delay: 0.015, pan });
   };
 
-  // Чужие шаги в пшенице — кто-то бежит: частые тяжёлые шаги (~4 шага в секунду, серия 4.5–6 с).
+  // Чужие шаги в пшенице — кто-то быстро идёт: спокойный темп (~0.5 с на шаг), серия ~5.5–7 с.
   // Сначала догоняет сзади (тихо, глухо), затем обгоняет сбоку (громко, pan уходит в сторону) и удаляется.
   // side — с какой стороны обгоняет (-1 слева .. +1 справа), behind — 0 сбоку .. 1 позади (глуше, тише).
   AudioEngine.prototype.phantomWalk = function (side, behind) {
     if (!this.ctx || this.ctx.state !== 'running') return;
     const b = clamp(behind == null ? 1 : behind, 0, 1);
     const dir = side < 0 ? -1 : 1;
-    const n = 18 + Math.floor(Math.random() * 7);
+    const n = 11 + Math.floor(Math.random() * 4);
     const t0 = this.ctx.currentTime + 0.15;
     const baseVol = (0.98 - 0.14 * b) * rnd(0.94, 1.08); // громко: обгоняющий бегун слышен почти как свои шаги
     const ss = (a, c, x) => { const k = clamp((x - a) / (c - a), 0, 1); return k * k * (3 - 2 * k); };
@@ -258,13 +258,13 @@
       const lp = (1 - 0.4 * b) + 0.42 * close; // 0.6 вдали .. 1.02 вблизи
       const p = clamp(dir * (0.05 + 0.8 * ss(0.25, 0.8, u)) + (i % 2 ? -0.07 : 0.07), -1, 1);
       this._burst({ type: 'lowpass', freq: rnd(92, 122) * (0.8 + 0.2 * close), q: 0.6, gain: 0.22 * w, dur: 0.10, attack: 0.005, pan: p * 0.5, when: t });
-      this._crunch({ freq: rnd(480, 820) * lp, q: 0.8, gain: 0.46 * w, dur: rnd(0.17, 0.23), rate: rnd(1.0, 1.2), pan: p, when: t });
-      this._crunch({ freq: rnd(650, 1050) * lp, q: 1.0, gain: 0.26 * w, dur: rnd(0.14, 0.20), rate: rnd(1.08, 1.3), delay: rnd(0.03, 0.06), pan: p * 0.8, when: t });
-      this._crunch({ freq: rnd(2900, 4400) * lp, q: 0.6, gain: 0.19 * w, dur: rnd(0.10, 0.15), rate: rnd(1.1, 1.35), delay: rnd(0.008, 0.03), pan: p, when: t });
+      this._crunch({ freq: rnd(480, 820) * lp, q: 0.8, gain: 0.46 * w, dur: rnd(0.19, 0.25), rate: rnd(0.92, 1.06), pan: p, when: t });
+      this._crunch({ freq: rnd(650, 1050) * lp, q: 1.0, gain: 0.26 * w, dur: rnd(0.16, 0.22), rate: rnd(0.98, 1.14), delay: rnd(0.035, 0.065), pan: p * 0.8, when: t });
+      this._crunch({ freq: rnd(2900, 4400) * lp, q: 0.6, gain: 0.19 * w, dur: rnd(0.11, 0.16), rate: rnd(1.0, 1.18), delay: rnd(0.01, 0.035), pan: p, when: t });
       // Далёкое эхо шага: тише, глуше и с задержкой — звук «не в голове», а где-то в поле.
-      this._crunch({ freq: rnd(380, 600) * lp, q: 0.7, gain: 0.11 * w, dur: rnd(0.22, 0.30), rate: rnd(0.74, 0.88), delay: rnd(0.09, 0.13), pan: -p * 0.3, when: t });
-      // Шаг ускоряется по мере приближения (догоняет — частит), после обгона снова замедляется.
-      t += rnd(0.235, 0.275) * (1.08 - 0.22 * close) * rnd(0.95, 1.05);
+      this._crunch({ freq: rnd(380, 600) * lp, q: 0.7, gain: 0.11 * w, dur: rnd(0.24, 0.32), rate: rnd(0.74, 0.88), delay: rnd(0.09, 0.13), pan: -p * 0.3, when: t });
+      // Спокойный, как раньше, темп шагов; к обгону лишь слегка ускоряется, после — снова медленнее.
+      t += rnd(0.46, 0.54) * (1.1 - 0.16 * close) * rnd(0.95, 1.05);
     }
   };
 
