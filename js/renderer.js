@@ -721,17 +721,37 @@
         // форма становится изометричной, чтобы издалека огонь не выглядел прямоугольным столбиком.
         const gd = Math.hypot(F.eye[0] - gx, F.eye[1] - gy, F.eye[2] - gz);
         const gfog = Math.exp(-Math.pow(gd * L.fogDensity, 1.3));
-        const gflick = 0.86 + 0.10 * Math.sin(time * 6.7 + 1.1) * Math.sin(time * 2.9 + 0.4) + 0.05 * Math.sin(time * 11.3 + 0.3) + 0.03 * Math.sin(time * 19.0 + 2.2);
+        // Пламя вблизи заметно колышется, но с расстояния (за 100+ м) его неровности сглаживаются:
+        // вдали яркость огонька почти ровная, иначе он выглядит как мигающая лампочка.
         const nearK = Math.min(1, Math.max(0, (gd - 14) / 90)); // 0 вплотную, 1 вдали
-        const farK = Math.min(1, Math.max(0, (gd - 60) / 130));  // 0 вблизи, 1 с ~190 м
-        const glowA = Math.min(1.6, (0.03 + 1.05 * L.nightK) * gflick * gfog * (0.30 + 0.70 * nearK));
+        const farKraw = Math.min(1, Math.max(0, (gd - 110) / 150)); // 0 вблизи, 1 дальше ~260 м
+        const farK = farKraw * farKraw * (3 - 2 * farKraw);
+        const flickBase = 0.90 + 0.08 * Math.sin(time * 5.3 + 1.1) * Math.sin(time * 2.3 + 0.4) + 0.03 * Math.sin(time * 9.7 + 0.3) + 0.02 * Math.sin(time * 15.0 + 2.2);
+        const flickAmt = 0.22 + 0.78 * (1 - nearK);
+        const gflick = 1 + (flickBase - 1) * flickAmt;
+        // Ракурс: огонь виден в полную силу, когда бойница обращена к камере, и постепенно гаснет,
+        // когда окно уходит на боковую/тыльную сторону башни (стена перекрывает свет).
+        const wnx = Math.cos(tw.winA), wnz = -Math.sin(tw.winA);
+        const hdx = F.eye[0] - gx, hdz = F.eye[2] - gz;
+        const cosFace = (hdx * wnx + hdz * wnz) / (Math.hypot(hdx, hdz) || 1);
+        const ft = Math.min(1, Math.max(0, (cosFace + 0.12) / 0.75));
+        const faceK = ft * ft * (3 - 2 * ft);
+        // Положение огонька в кадре и поворот камеры — для «оптической» реакции ореола на взгляд.
+        const ivx = gx - F.eye[0], ivy = gy - F.eye[1], ivz = gz - F.eye[2], ivl = Math.hypot(ivx, ivy, ivz) || 1;
+        const dxn = ivx / ivl, dyn = ivy / ivl, dzn = ivz / ivl;
+        const offX = (dxn * cam.right[0] + dyn * cam.right[1] + dzn * cam.right[2]) / (cam.tanHalf * cam.aspect);
+        const offY = (dxn * cam.up[0] + dyn * cam.up[1] + dzn * cam.up[2]) / cam.tanHalf;
+        const camTurn = Math.atan2(cam.forward[0], cam.forward[2]) + 0.7 * Math.asin(Math.max(-1, Math.min(1, cam.forward[1])));
+        const glowA = Math.min(1.6, (0.03 + 1.05 * L.nightK) * gflick * gfog * (0.30 + 0.70 * nearK)) * (0.04 + 0.96 * faceK);
         if (glowA > 0.01) {
-          const gr = 1.2 + gd * 0.024; // радиус квадрата ореола вдали (лучи занимают ~2 gr)
-          const gw = (0.40 + gd * 0.0075) * (1 - farK) + gr * farK;
-          const gh = (1.30 + gd * 0.0125) * (1 - farK) + gr * farK;
+          const gr = 1.5 + gd * 0.028; // половина стороны квада ореола вдали
+          const gw = ((0.40 + gd * 0.0075) * (1 - farK) + gr * farK) * (0.80 + 0.20 * faceK);
+          const gh = ((1.30 + gd * 0.0125) * (1 - farK) + gr * farK) * (0.92 + 0.08 * faceK);
           const pg = this.prog.towerGlow, ug = pg.set; gl.useProgram(pg.p);
           ug.m4('uVP', cam.vp); ug.v3('uCam', F.eye); ug.v3('uGlowPos', [gx, gy, gz]); ug.v2('uGlowSize', gw, gh);
-          ug.f('uGlowAlpha', glowA); ug.f('uRound', farK);
+          ug.f('uGlowAlpha', glowA); ug.f('uRound', farK); ug.f('uTime', time);
+          ug.v2('uLightOff', offX, offY); ug.f('uCamTurn', camTurn);
+          ug.f('uGlowBias', 0.35 + gd * 0.004);
           gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE); gl.depthMask(false);
           gl.bindVertexArray(this.vao.rain.vao);
           gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);

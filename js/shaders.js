@@ -795,10 +795,13 @@ out float vFog;
 void main(){
   vec3 toCam = uCam - uFigPos;
   vec3 right = normalize(cross(vec3(0.0, 1.0, 0.0), toCam));
-  float dive = uFigDive;
-  float H = 2.75 * (1.0 - 0.94 * dive);
-  float W = H * uFigAspect * (1.0 + 0.18 * dive);
-  vec3 wp = uFigPos + right * (aCorner.x * W * 0.5) + vec3(0.0, aCorner.y * H, 0.0);
+  // Нырок — это падение вниз целиком (рост и ширина не меняются): силуэт проваливается в пшеницу,
+  // как будто человек резко присел/упал в траву, а не «съёживается» на месте.
+  float dive = clamp(uFigDive, 0.0, 1.0);
+  float H = 2.75;
+  float W = H * uFigAspect;
+  float sink = 2.74 * pow(dive, 1.35);
+  vec3 wp = uFigPos + right * (aCorner.x * W * 0.5) + vec3(0.0, aCorner.y * H - sink, 0.0);
   gl_Position = uVP * vec4(wp, 1.0);
   vUV = vec2(aCorner.x * 0.5 + 0.5, aCorner.y);
   vFog = fogAmount(distance(uCam, uFigPos), uFogDensity);
@@ -927,13 +930,16 @@ void main(){
   uniform vec3 uCam;
   uniform vec3 uGlowPos;
   uniform vec2 uGlowSize;
+  uniform float uGlowBias; // сдвиг билборда к камере, чтобы стена/откос окна не срезали ореол по глубине
   out vec2 vUV;
   void main(){
     vec3 toCam = uCam - uGlowPos;
+    float dist = length(toCam);
+    vec3 fwd = toCam / max(dist, 1e-3);
     vec3 right = normalize(cross(vec3(0.0, 1.0, 0.0), toCam) + vec3(1e-5, 0.0, 0.0));
     vec3 up = normalize(cross(toCam, right));
     vec2 q = vec2(aCorner.x, aCorner.y * 2.0 - 1.0);
-    vec3 wp = uGlowPos + right * (q.x * uGlowSize.x) + up * (q.y * uGlowSize.y);
+    vec3 wp = uGlowPos + right * (q.x * uGlowSize.x) + up * (q.y * uGlowSize.y) + fwd * uGlowBias;
     gl_Position = uVP * vec4(wp, 1.0);
     vUV = q;
   }
@@ -943,46 +949,97 @@ void main(){
   in vec2 vUV;
   out vec4 fragColor;
   uniform float uGlowAlpha;
-  uniform float uRound; // 0 — вытянутый ореол прорези вблизи, 1 — круглый источник света вдали
-  vec2 rot2(vec2 p, float a){ float c = cos(a), s = sin(a); return vec2(c * p.x - s * p.y, s * p.x + c * p.y); }
-  // Луч-«искра» вдоль оси x в повёрнутых координатах: тонкий поперёк, затухает вдоль.
-  float ray(vec2 p, float ang, float thin, float fall){
-    vec2 q = rot2(p, ang);
-    return exp(-q.y * q.y * thin) * exp(-abs(q.x) * fall);
+  uniform float uRound; // 0 — вытянутый ореол прорези вблизи, 1 — дальний светящийся огонёк
+  uniform float uTime;
+  uniform vec2 uLightOff; // положение огонька в кадре: x — вправо, y — вверх (доли полукадра)
+  uniform float uCamTurn; // поворот камеры (yaw/pitch): от него «перестраивается» форма ореола
+
+  float hash11(float p){ p = fract(p * 0.1031); p *= p + 33.33; p *= p + p; return fract(p); }
+
+  // Мягкий луч: тонкий поперёк, затухает вдоль, с разной длиной в + и - стороны и плавным
+  // сходом к краю квада, поэтому строгой границы квада не видно.
+  float ray(vec2 p, float ang, float thin, float fallPos, float fallNeg, float lenA, float lenB){
+    float c = cos(ang), s = sin(ang);
+    vec2 q = vec2(c * p.x - s * p.y, s * p.x + c * p.y);
+    float fall = q.x > 0.0 ? fallPos : fallNeg;
+    float lim = q.x > 0.0 ? lenA : lenB;
+    float along = exp(-abs(q.x) * fall) * (1.0 - smoothstep(lim * 0.45, lim, abs(q.x)));
+    return exp(-q.y * q.y * thin) * along;
   }
+
   void main(){
     float x = vUV.x, y = vUV.y;
-    float r = length(vUV), r2 = r * r;
+    float r = length(vUV);
     float core = exp(-(x * x * 64.0 + y * y * 2.4));
+    // Ближний ореол прорези считается по vUV; дальний — по p (см. ниже).
     float mid  = exp(-(x * x * 10.0 + y * y * 0.95));
     float haze = exp(-(x * x * 2.4 + y * y * 0.50));
     vec3 slitCol = vec3(1.00, 0.86, 0.62) * core * 0.95
                  + vec3(1.00, 0.55, 0.22) * mid  * 0.36
                  + vec3(0.95, 0.38, 0.12) * haze * 0.10;
 
-    // Вдали — как пересвеченный фонарь в ночи: очень яркое жёлто-белое ядро, вокруг мягкое сияние,
-    // горизонтальный и почти вертикальный лучи-блики, косые тонкие лучи и широкая тёплая дымка.
-    vec3 cHot = vec3(1.00, 0.88, 0.58);
-    vec3 cGold = vec3(1.00, 0.62, 0.22);
-    vec3 cAmber = vec3(0.96, 0.40, 0.11);
-    float coreR = exp(-r2 * 30.0);
-    float innerR = exp(-r2 * 7.5);
-    float haloR = exp(-r2 * 2.0);
-    float hRay = ray(vUV, 0.055, 260.0, 2.5);        // горизонтальный блик (чуть наклонён)
-    float hSoft = ray(vUV, 0.055, 24.0, 2.3);        // его мягкое широкое основание
-    float vRay = ray(vUV, 1.40, 420.0, 2.1);         // почти вертикальная яркая «игла» (слегка наискось)
-    float vSoft = ray(vUV, 1.40, 60.0, 2.4);
-    float dRay = ray(vUV, 0.73, 520.0, 3.5) + ray(vUV, -0.73, 520.0, 3.7); // два косых тонких луча
-    vec3 roundCol = cHot * (coreR * 5.4 + hRay * 1.15 + vRay * 1.45 + dRay * 0.85)
-                  + cGold * (innerR * 0.95 + hSoft * 0.34 + vSoft * 0.30)
-                  + cAmber * (haloR * 0.26);
+    // ---- Дальний огонёк: тёплый фонарь, увиденный сквозь ночную дымку и оптику ----
+    // Форма не идеально круговая: радиус слегка «дышит» по углу (медленные несимметричные лепестки),
+    // лучи разной длины и наклона, без зеркальной симметрии; яркость колышется еле заметно.
+    // От поворота камеры свечение зависит как у настоящей оптики: когда огонёк уходит от центра кадра,
+    // ореол «косит» (смещается и вытягивается в сторону от центра), лучи поворачиваются и удлиняются,
+    // а лепестки перестраиваются вслед за поворотом взгляда.
+    vec2 off = clamp(uLightOff, vec2(-1.8), vec2(1.8));
+    float offLen = length(off);
+    vec2 p = vUV - off * (0.030 + 0.045 * offLen);
+    float xr = p.x, yr = p.y;
+    float ang = atan(yr, xr);
+    float t = uTime;
+    float ph = uCamTurn * 1.35;
+    float lobes = sin(ang * 2.0 + 0.9 + ph + t * 0.09) * 0.55
+                + sin(ang * 3.0 - 0.6 - ph * 0.8 - t * 0.06) * 0.30
+                + sin(ang * 5.0 + 1.7 + ph * 0.6 + t * 0.04) * 0.15;
+    float rr = length(p) * (1.0 + 0.10 * length(p) * lobes);
+    float r2 = rr * rr;
+
+    vec3 cHot   = vec3(1.00, 0.90, 0.66);
+    vec3 cGold  = vec3(1.00, 0.65, 0.26);
+    vec3 cAmber = vec3(0.95, 0.41, 0.12);
+
+    float coreF = exp(-r2 * 130.0);
+    float innerF = exp(-r2 * 30.0);
+    // Мягкий хвост с плавным, но достаточно быстрым затуханием: ореол растворяется в воздухе,
+    // не доходя до края квада (никакого обрезанного контура).
+    float haloF = exp(-pow(r2 * 9.0, 0.80));
+
+    // Три непохожих луча: основной почти горизонтальный, второй наклонён и короче, третий — слабый наискось.
+    // Углы и длина медленно плавают, чтобы «звезда» не выглядела штампом; при повороте камеры вся
+    // картина лучей слегка доворачивается и вытягивается (как блик в реальном объективе).
+    float turnR = 0.40 * off.x + 0.26 * off.y;
+    float grow = 1.0 + 0.20 * offLen;
+    float a1 = 0.09 + 0.045 * sin(t * 0.21 + 0.4) + turnR;
+    float a2 = 1.27 + 0.055 * sin(t * 0.17 + 2.1) + turnR * 0.8;
+    float a3 = -0.62 + 0.06 * sin(t * 0.13 + 4.0) + turnR * 1.15;
+    float ray1 = ray(p, a1, 260.0, 2.35, 3.20, min(0.93, 0.80 * grow), min(0.93, 0.58 * grow));
+    float ray2 = ray(p, a2, 420.0, 3.10, 2.55, min(0.93, 0.55 * grow), min(0.93, 0.72 * grow));
+    float ray3 = ray(p, a3, 460.0, 3.90, 3.40, min(0.93, 0.46 * grow), min(0.93, 0.42 * grow));
+    float soft1 = ray(p, a1, 26.0, 2.60, 3.20, min(0.95, 0.86 * grow), min(0.95, 0.70 * grow));
+    float soft2 = ray(p, a2, 46.0, 3.20, 2.80, min(0.95, 0.70 * grow), min(0.95, 0.82 * grow));
+
+    float brightness = 1.0 + 0.028 * sin(t * 1.6 + 0.3) + 0.016 * sin(t * 3.1 + 2.0);
+    float rayDrift = (1.0 + 0.07 * sin(t * 0.83 + 1.3)) * (0.86 + 0.30 * offLen);
+
+    vec3 roundCol = cHot * (coreF * 4.2 + innerF * 0.36 + (ray1 * 0.50 + ray2 * 0.30 + ray3 * 0.13) * rayDrift)
+                  + cGold * (innerF * 0.72 + haloF * 0.52 + (soft1 * 0.08 + soft2 * 0.055) * (0.9 + 0.2 * offLen))
+                  + cAmber * (haloF * 0.46);
+    roundCol *= brightness;
+
+    // Оконное затухание: всё гарантированно становится нулём задолго до края квада.
+    float winEdge = 1.0 - smoothstep(0.60, 0.96, r);
+    roundCol *= winEdge;
 
     float roundK = clamp(uRound, 0.0, 1.0);
-    float fade = mix(smoothstep(1.0, 0.55, r), smoothstep(1.0, 0.86, r), roundK);
     vec3 col = mix(slitCol, roundCol, roundK);
+    float fade = mix(1.0, winEdge, roundK);
     fragColor = vec4(col * fade * uGlowAlpha, 1.0);
   }
   `;
+
 
   // ============================== ПОСТ-ОБРАБОТКА ==============================
   const BRIGHT_FS = `#version 300 es

@@ -335,7 +335,7 @@
   // Стоит и смотрит; как только игрок делает пару шагов в его сторону — сразу ныряет вниз в пшеницу.
   function spawnFigure(distArg) {
     const f = S.fig, a = S.yaw + Math.PI + (Math.random() - 0.5) * 1.0; // строго позади, с разбросом в стороны
-    const dist = distArg || (16 + Math.random() * 8);
+    const dist = distArg || (62 + Math.random() * 34); // далеко в пшенице, не рядом с игроком
     const nf = (global.WHEAT_SILHOUETTES || []).length || 1;
     f.x = S.x - Math.sin(a) * dist; f.z = S.z - Math.cos(a) * dist;
     f.variant = Math.floor(Math.random() * nf);
@@ -361,11 +361,13 @@
         const toward = (dx * mvx + dz * mvz) / (dl * ml);
         if (toward > 0.4) f.approach += ml; else f.approach = Math.max(0, f.approach - ml * 0.5);
       }
-      // Прошёл в его сторону ~2 метра (или подошёл вплотную) — ныряет вниз.
-      if (f.approach >= 2.0 || dl < 4.5) { f.state = 'diving'; f.t = 0; }
+      // Игрок повернулся в его сторону (взгляд в конусе ~28°) — силуэт тут же уходит вниз в пшеницу.
+      const facing = ((f.x - S.x) * -Math.sin(S.yaw) + (f.z - S.z) * -Math.cos(S.yaw)) / dl;
+      // Прошёл в его сторону ~2 метра (или подошёл вплотную) — тоже ныряет вниз.
+      if (facing > 0.88 || f.approach >= 2.0 || dl < 4.5) { f.state = 'diving'; f.t = 0; }
     } else if (f.state === 'diving') {
       f.t += dt;
-      if (f.t >= 0.6) { f.state = 'hidden'; f.t = 0; }
+      if (f.t >= 0.5) { f.state = 'hidden'; f.t = 0; }
     }
   }
 
@@ -493,7 +495,7 @@
     renderer.updateTrample(dt, TRAMPLE_TILE, stamps, stamps.length);
     let figRender = null;
     if (S.fig.state !== 'hidden') {
-      const dive = S.fig.state === 'diving' ? clamp(S.fig.t / 0.6, 0, 1) : 0;
+      const dive = S.fig.state === 'diving' ? clamp(S.fig.t / 0.5, 0, 1) : 0;
       figRender = {
         pos: [S.fig.x, World.height(S.fig.x, S.fig.z) - 0.03, S.fig.z],
         dive: dive * dive * (3 - 2 * dive),
