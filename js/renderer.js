@@ -46,27 +46,25 @@
         ribbon(p, 0.019, t, tip, 0.0025, t + 0.16, 1, s, 0.85);
       }
 
-      // Колос: вытянутая «гребёнка» (как на референсе) — узкая, с лёгкими уступами-зёрнами,
-      // от тёмно-золотого основания к светло-кремовому кончику.
+      // Колос — оригинальная «лепестковая» формула из самой первой версии:
+      // узкое основание 0.014 → широкая середина 0.032 на половине длины → узкий кончик 0.008.
       const p0 = P(1.0);
-      const dir = norm([(rnd() - 0.5) * 0.14, 1.0, (rnd() - 0.5) * 0.14]);
-      const EL = 0.26 + rnd() * 0.06;
-      // Угловатый силуэт «шестиугольника»: узкое основание → широкие плечи к 36% → прямой сход к острию.
-      const fs = [0.0, 0.36, 1.0];
-      const wd = [0.007, 0.035, 0.002];
-      for (let k = 0; k < fs.length - 1; k++) {
-        ribbon(add(p0, mul(dir, EL * fs[k])), wd[k], 1.0 + fs[k] * 0.2,
-          add(p0, mul(dir, EL * fs[k + 1])), wd[k + 1], 1.0 + fs[k + 1] * 0.2, 2, s, 0.22);
-      }
+      const hx = cx * 0.8 + (rnd() - 0.5) * 0.08, hz = cz * 0.8 + (rnd() - 0.5) * 0.08;
+      const dl = Math.hypot(hx, 1.0, hz), dir = [hx / dl, 1.0 / dl, hz / dl];
+      const EL = 0.135 + rnd() * 0.04;
+      const p1 = add(p0, mul(dir, EL * 0.5));
+      const p2 = add(add(p0, mul(dir, EL)), [0, -0.012, 0]);
+      ribbon(p0, 0.014, 1.0, p1, 0.032, 1.07, 2, s, 0.22);
+      ribbon(p1, 0.032, 1.07, p2, 0.008, 1.15, 2, s, 0.3);
 
       // Длинные тонкие ости из верхней половины колоса.
       const latA = rnd() * 6.283;
       for (let a = 0; a < 4; a++) {
-        const f = 0.52 + 0.14 * a;
+        const f = 0.45 + 0.15 * a;
         const side = (a % 2 === 0) ? 1 : -1;
         const la = latA + a * 1.7 + 0.4;
         const lat = [Math.cos(la) * side, 0, Math.sin(la) * side];
-        const A = add(add(p0, mul(dir, EL * f)), mul(lat, 0.022));
+        const A = add(add(p0, mul(dir, EL * f)), mul(lat, 0.014));
         const ad = norm(add(mul(dir, 0.9), mul(lat, 0.32 + rnd() * 0.14)));
         const B = add(A, mul(ad, 0.11 + rnd() * 0.08));
         ribbon(A, 0.0028, 1.1 + f * 0.2, B, 0.0010, 1.22 + f * 0.2, 3, s, 0.6);
