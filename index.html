@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<meta name="theme-color" content="#f4f2ec">
+<title>walk — пшеничное поле</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23f4f2ec'/%3E%3Ctext x='32' y='45' font-family='Georgia,serif' font-style='italic' font-size='38' text-anchor='middle' fill='%231b1a17'%3Ew%3C/text%3E%3C/svg%3E">
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<canvas id="gl" aria-label="Пшеничное поле"></canvas>
+
+<!-- Минималистичный HUD -->
+<div id="hud" aria-hidden="true">
+  <div id="hint" class="hud-hint">
+    <span><b>W A S D</b> идти</span><span><b>Shift</b> быстрее</span><span><b>мышь</b> смотреть</span><span><b>1–4</b> погода</span><span><b>T</b> время</span><span><b>F</b> скрыть интерфейс</span><span><b>Tab</b> настройки</span>
+  </div>
+  <pre id="debug" class="hud-debug hidden"></pre>
+</div>
+
+<!-- Меню -->
+<div id="overlay" class="overlay mode-menu">
+  <section id="menu" class="menu-view">
+    <button id="startBtn" class="walk-btn" aria-label="Начать прогулку">
+      <span class="walk-word">walk</span>
+    </button>
+  </section>
+
+  <aside id="settings" class="settings-sheet" aria-hidden="true" aria-label="Настройки">
+    <div class="sheet-head">
+      <div>
+        <div class="eyebrow dark">настройки</div>
+        <h3>Прогулка</h3>
+      </div>
+      <button id="closeSettings" class="sheet-close" type="button" aria-label="Закрыть настройки">×</button>
+    </div>
+    <div class="sheet-body">
+      <section class="sheet-section">
+        <h4>Звук</h4>
+        <label class="slider-row"><span>Музыка</span><input id="volMusic" type="range" min="0" max="100" step="1" value="62"><output id="volMusicOut">62</output></label>
+        <label class="slider-row"><span>Поле и погода</span><input id="volAmbience" type="range" min="0" max="100" step="1" value="80"><output id="volAmbienceOut">80</output></label>
+        <label class="slider-row"><span>Шаги</span><input id="volSfx" type="range" min="0" max="100" step="1" value="90"><output id="volSfxOut">90</output></label>
+      </section>
+
+      <section class="sheet-section">
+        <h4>Время и погода</h4>
+        <div class="time-head"><span>Время суток</span><output id="timeOut">16:00</output></div>
+        <input id="timeSlider" class="wide-range" type="range" min="0" max="24" step="0.02" value="16">
+        <div class="seg-row" id="timeSpeedRow" role="group" aria-label="Скорость времени">
+          <button type="button" data-speed="1" class="on">×1</button>
+          <button type="button" data-speed="10">×10</button>
+          <button type="button" data-speed="60">×60</button>
+        </div>
+        <div class="seg-row four" id="weatherRow" role="group" aria-label="Погода">
+          <button type="button" data-weather="clear" class="on">Ясно</button>
+          <button type="button" data-weather="windy">Ветрено</button>
+          <button type="button" data-weather="rain">Дождь</button>
+          <button type="button" data-weather="storm">Гроза</button>
+        </div>
+        <label class="check-row"><input id="autoWeather" type="checkbox"><span>Погода меняется сама</span></label>
+      </section>
+
+      <section class="sheet-section">
+        <h4>Графика</h4>
+        <div class="seg-row four" id="qualityRow" role="group" aria-label="Качество графики">
+          <button type="button" data-quality="low">Низкое</button>
+          <button type="button" data-quality="medium">Среднее</button>
+          <button type="button" data-quality="high" class="on">Высокое</button>
+          <button type="button" data-quality="ultra">Ультра</button>
+        </div>
+        <p class="sheet-note">Дальность поля — до 780 м, горизонт — 6,5 км. Пять уровней детализации: объёмные стебли вблизи и всё более простые карточки вдали; чанки вне экрана не рисуются.</p>
+        <label class="slider-row"><span>Чувствительность мыши</span><input id="sensitivity" type="range" min="40" max="240" step="5" value="100"><output id="sensitivityOut">1.0</output></label>
+      </section>
+
+      <section class="sheet-section">
+        <h4>Музыка</h4>
+        <div class="track-box">
+          <div class="track-label">сейчас играет</div>
+          <div id="trackTitle" class="track-title">Золотой ветер — встроенная тема</div>
+          <div class="track-controls">
+            <button id="prevTrack" class="mini-btn" type="button" aria-label="Предыдущий трек">←</button>
+            <button id="nextTrack" class="mini-btn" type="button" aria-label="Следующий трек">→</button>
+            <span id="trackStatus" class="track-status">оригинальная генеративная эмбиент-тема</span>
+          </div>
+        </div>
+        <label id="musicDrop" class="drop-zone" for="musicFiles">
+          <input id="musicFiles" type="file" accept="audio/*,.mp3,.ogg,.wav,.m4a,.flac,.opus" multiple hidden>
+          <strong>Добавить свои треки</strong>
+          <span>перетащите mp3 / ogg / wav сюда или нажмите, чтобы выбрать файлы</span>
+        </label>
+        <p class="sheet-note">Встроенная тема написана специально для игры. Чужие композиции (например, атмосферные треки из старых Minecraft) не входят в поставку по авторским правам — добавьте свои файлы, и они заиграют вместо встроенной темы. Список для автозагрузки: <code>js/music-config.js</code>.</p>
+      </section>
+
+      <section class="sheet-section">
+        <h4>Управление</h4>
+        <div class="keys-grid">
+          <span><b>W A S D</b> идти</span><span><b>Shift</b> быстрее</span>
+          <span><b>мышь</b> смотреть</span><span><b>Tab</b> настройки</span>
+          <span><b>1–4</b> погода</span><span><b>R</b> следующая погода</span>
+          <span><b>T</b> скорость времени</span><span><b>F</b> скрыть интерфейс</span>
+          <span><b>F3</b> статистика рендера</span><span><b>H</b> подсказка</span>
+        </div>
+      </section>
+    </div>
+  </aside>
+</div>
+
+<div id="error" role="alert"></div>
+
+<script src="js/math.js"></script>
+<script src="js/world.js"></script>
+<script src="js/shaders.js"></script>
+<script src="js/renderer.js"></script>
+<script src="js/audio.js"></script>
+<script src="js/music-config.js"></script>
+<script src="js/main.js"></script>
+</body>
+</html>

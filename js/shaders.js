@@ -1,0 +1,803 @@
+/* Все GLSL-шейдеры игры (WebGL2 / GLSL ES 3.00). */
+(function (global) {
+  'use strict';
+  const W = global.Wheat = global.Wheat || {};
+
+  const COMMON = `#version 300 es
+precision highp float;
+const float PI = 3.14159265359;
+float hash11(float p){ p = fract(p * 0.1031); p *= p + 33.33; p *= p + p; return fract(p); }
+float hash12(vec2 p){ vec3 p3 = fract(vec3(p.xyx) * 0.1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
+vec2 hash22(vec2 p){ vec3 p3 = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973)); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.xx + p3.yz) * p3.zy); }
+float vnoise(vec2 p){
+  vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+  float a = hash12(i), b = hash12(i + vec2(1.0, 0.0)), c = hash12(i + vec2(0.0, 1.0)), d = hash12(i + vec2(1.0, 1.0));
+  return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+float fbm3(vec2 p){ float v = 0.0, a = 0.5; mat2 m = mat2(1.6, 1.2, -1.2, 1.6); for (int i = 0; i < 3; i++) { v += a * vnoise(p); p = m * p + vec2(1.7, 9.2); a *= 0.5; } return v / 0.875; }
+float fbm4(vec2 p){ float v = 0.0, a = 0.5; mat2 m = mat2(1.6, 1.2, -1.2, 1.6); for (int i = 0; i < 4; i++) { v += a * vnoise(p); p = m * p + vec2(1.7, 9.2); a *= 0.5; } return v / 0.9375; }
+float fbm5(vec2 p){ float v = 0.0, a = 0.5; mat2 m = mat2(1.6, 1.2, -1.2, 1.6); for (int i = 0; i < 5; i++) { v += a * vnoise(p); p = m * p + vec2(1.7, 9.2); a *= 0.5; } return v / 0.96875; }
+float terrainHeight(vec2 p){
+  return 6.0 * sin(p.x * 0.0065 + 0.4) * cos(p.y * 0.0055 - 0.2)
+    + 2.6 * sin((p.x * 0.72 + p.y * 0.58) * 0.013 + 1.3)
+    + 0.75 * sin(p.x * 0.052 + p.y * 0.043 + 0.7) * cos(p.y * 0.047 - p.x * 0.031)
+    + 0.16 * sin(p.x * 0.21 + 1.1) * cos(p.y * 0.19 + 0.5);
+}
+float fogAmount(float dist, float density){ return 1.0 - exp(-pow(dist * density, 1.3)); }
+`;
+
+  const SHADOW = `
+uniform sampler2D uShadowMap;
+uniform mat4 uShadowVP;
+uniform float uShadowOn;
+uniform float uShadowTexel;
+float shadowSample(vec3 wp, vec3 N, vec3 L){
+  if (uShadowOn < 0.5) return 1.0;
+  vec4 sp = uShadowVP * vec4(wp + N * 0.045 + L * 0.025, 1.0);
+  vec3 c = sp.xyz / sp.w * 0.5 + 0.5;
+  if (c.x < 0.004 || c.x > 0.996 || c.y < 0.004 || c.y > 0.996 || c.z > 0.999) return 1.0;
+  float bias = 0.0011 + 0.0018 * (1.0 - abs(dot(N, L)));
+  float lit = 0.0;
+  for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
+    float d = texture(uShadowMap, c.xy + vec2(float(x), float(y)) * uShadowTexel).r;
+    lit += (c.z - bias <= d) ? 1.0 : 0.0;
+  }
+  return lit / 9.0;
+}
+`;
+
+  const WIND = `
+uniform float uTime;
+uniform vec4 uWind; // xy = направление, z = сила, w = порывистость
+vec2 windLean(vec2 wp, float phase){
+  vec2 wd = uWind.xy;
+  vec2 side = vec2(-wd.y, wd.x);
+  float t = uTime;
+  float spd = 0.72 + uWind.z * 0.88;
+  float wave = sin(dot(wp, wd) * 0.21 - t * spd * 1.35 + phase);
+  float wave2 = sin(dot(wp, side) * 0.083 + t * spd * 0.62 + phase * 1.9 + 1.3);
+  float n = vnoise(wp * 0.028 - wd * t * spd * 0.085 + side * 0.37);
+  float gust = smoothstep(0.34, 0.86, n) * (0.55 + 0.45 * sin(t * spd * 1.7 + phase * 0.7 + n * 6.0));
+  float base = 0.055 + 0.24 * uWind.z;
+  float waveAmt = (0.07 + 0.30 * uWind.z) * (0.55 + 0.45 * wave + 0.2 * wave2);
+  float gustAmt = (0.08 + 0.48 * uWind.z) * uWind.w * gust;
+  float flutter = sin(t * (1.4 + uWind.z * 2.4) + phase * 3.7 + wp.x * 0.7) * (0.018 + 0.06 * uWind.z);
+  vec2 lean = wd * (base + waveAmt + gustAmt) + side * flutter;
+  float l = length(lean);
+  if (l > 1.05) lean *= 1.05 / l;
+  return lean;
+}
+`;
+
+  const FULLSCREEN_VS = `#version 300 es
+precision highp float;
+layout(location = 0) in vec2 aPos;
+out vec2 vUV;
+out vec2 vNdc;
+void main(){ vUV = aPos * 0.5 + 0.5; vNdc = aPos; gl_Position = vec4(aPos, 0.0, 1.0); }
+`;
+
+  // Тени от облаков: большие мягкие пятна, бегущие по полю вместе с ветром.
+  const CLOUDSHADOW = `
+uniform float uCloudCover;
+uniform float uCloudShadow;
+float cloudShadowAt(vec2 wp){
+  vec2 wd = normalize(uWind.xy + vec2(1e-5, 0.0));
+  float spd = 0.55 + uWind.z * 0.8;
+  vec2 p = wp * 0.0048 - wd * uTime * 0.052 * spd;
+  float n = fbm3(p + vec2(2.3, 6.1)) * 0.66 + fbm4(p * 2.4 + vec2(9.0, 3.0) - wd * uTime * 0.022 * spd) * 0.34;
+  float th = mix(0.60, 0.30, uCloudCover);
+  float c = smoothstep(th, th + 0.12, n);
+  return 1.0 - c * uCloudShadow;
+}
+`;
+
+  // ============================== НЕБО ==============================
+  const SKY_FS = `${COMMON}
+in vec2 vNdc;
+out vec4 fragColor;
+uniform vec3 uCamRight, uCamUp, uCamFwd;
+uniform float uTanHalf, uAspect;
+uniform vec3 uSunDir, uMoonDir, uLightDir, uSunCol, uMoonCol;
+uniform vec3 uZenith, uHorizon, uFogColor, uCloudLit, uCloudShade, uCloudRim;
+uniform float uTime, uStars, uCloudThreshold, uCloudSpeed, uStorm, uFlash, uDayK, uNightK, uGoldK, uOvercast;
+uniform vec2 uWindDir;
+
+vec3 cloudColor(vec2 p, vec2 sdir, float th, out float alpha){
+  vec2 q = p * 0.62;
+  vec2 drift2 = uWindDir * uTime * 0.004 * uCloudSpeed;
+  float w = fbm3(q * 0.85 + vec2(3.1, 7.7) - drift2);
+  vec2 qq = q + vec2(w - 0.5) * 0.62;
+  float base = fbm5(qq + vec2(1.3, 4.2));
+  float detail = fbm3(qq * 3.2 + vec2(5.2, 1.1) + w * 1.4);
+  float dens = base * 0.80 + detail * 0.20;
+  float thL = th + (vnoise(q * 0.33 + vec2(4.0, 1.5)) - 0.5) * 0.075;
+  float cl = smoothstep(thL, thL + 0.125, dens);
+  float thick = smoothstep(thL, thL + 0.34, dens);
+  float baseS = fbm3(qq + sdir * 0.095 + vec2(1.3, 4.2));
+  float densS = baseS * 0.80 + detail * 0.20;
+  float light = clamp((dens - densS) * 4.2 + 0.62, 0.0, 1.0);
+  light *= mix(1.0, 0.66, thick);
+  vec3 c = mix(uCloudShade, uCloudLit, light);
+  float sd = max(dot(normalize(uCamFwd + uCamRight * vNdc.x * uAspect * uTanHalf + uCamUp * vNdc.y * uTanHalf), uLightDir), 0.0);
+  float rim = pow(sd, 5.0) * (1.0 - thick * 0.55);
+  c += uCloudRim * rim * (0.25 + 0.55 * (1.0 - thick));
+  float powder = pow(clamp(1.0 - thick, 0.0, 1.0), 2.0) * clamp(1.0 - densS, 0.0, 1.0);
+  c += uCloudLit * 0.16 * powder;
+  c += vec3(0.72, 0.80, 1.0) * uFlash * (0.30 + 0.95 * thick);
+  alpha = cl;
+  return c;
+}
+
+void main(){
+  vec3 dir = normalize(uCamFwd + uCamRight * (vNdc.x * uAspect * uTanHalf) + uCamUp * (vNdc.y * uTanHalf));
+  float h = dir.y;
+  float up = clamp(h, 0.0, 1.0);
+  vec3 col = mix(uHorizon, uZenith, pow(up, 0.36));
+
+  float sunVis = smoothstep(-0.085, 0.02, uSunDir.y);
+  float moonVis = smoothstep(-0.05, 0.05, uMoonDir.y);
+  vec2 dxz = normalize(dir.xz + vec2(1e-5));
+  vec2 sxz = normalize(uSunDir.xz + vec2(1e-5));
+  float sunAz = max(dot(dxz, sxz), 0.0);
+  float hglow = exp(-max(h, 0.0) * 6.5);
+  col += uSunCol * hglow * (pow(sunAz, 3.0) * 0.13 + pow(sunAz, 14.0) * 0.14) * sunVis * (0.45 + 0.55 * uGoldK + 0.1);
+
+  // Звёзды и Млечный Путь.
+  if (uStars > 0.001 && h > -0.01) {
+    float hh = max(h, 0.0) + 0.42;
+    vec2 sp = dir.xz / hh * 58.0;
+    vec2 cell = floor(sp), f = fract(sp);
+    float rnd = hash12(cell);
+    float star = step(0.980, rnd);
+    vec2 off = hash22(cell + 7.1) * 0.66 + 0.17;
+    float d = length(f - off);
+    float tw = 0.62 + 0.38 * sin(uTime * (1.5 + rnd * 9.0) + rnd * 40.0);
+    float core = smoothstep(0.17, 0.015, d);
+    col += vec3(0.82, 0.90, 1.0) * star * core * tw * (0.35 + 0.85 * fract(rnd * 57.3)) * uStars * smoothstep(0.02, 0.28, h) * 1.25;
+
+    vec2 sp2 = sp * 2.13 + vec2(11.7, 4.3);
+    vec2 cell2 = floor(sp2);
+    float rnd2 = hash12(cell2 + 3.3);
+    float star2 = step(0.989, rnd2);
+    vec2 off2 = hash22(cell2 + 1.9) * 0.66 + 0.17;
+    float d2 = length(fract(sp2) - off2);
+    col += vec3(0.75, 0.84, 1.0) * star2 * smoothstep(0.24, 0.02, d2) * uStars * smoothstep(0.05, 0.32, h) * 0.5;
+
+    vec3 mn = normalize(vec3(0.42, 0.55, 0.72));
+    float band = exp(-pow(dot(dir, mn) * 2.9, 2.0));
+    float mw = fbm4(dir.xz * 5.0 + dir.y * 3.0 + 2.1);
+    col += vec3(0.25, 0.34, 0.62) * band * smoothstep(0.36, 0.76, mw) * uStars * smoothstep(0.02, 0.30, h) * 0.42;
+  }
+
+  // Солнце.
+  float sd = dot(dir, uSunDir);
+  float sunDisc = smoothstep(0.99990, 0.999965, sd);
+  vec3 discCol = uSunCol * (9.0 + 4.0 * uGoldK) * mix(vec3(1.0, 0.84, 0.64), vec3(1.0), uDayK);
+  col += discCol * sunDisc * sunVis;
+  col += uSunCol * (pow(max(sd, 0.0), 190.0) * 0.34 + pow(max(sd, 0.0), 24.0) * 0.10 + pow(max(sd, 0.0), 5.0) * 0.025) * sunVis;
+
+  // Луна с кратерами и мягким ореолом.
+  float md = dot(dir, uMoonDir);
+  col += uMoonCol * (pow(max(md, 0.0), 520.0) * 1.6 + pow(max(md, 0.0), 34.0) * 0.16) * moonVis;
+  if (md > 0.99968 && moonVis > 0.001) {
+    vec3 mr = normalize(cross(vec3(0.0, 1.0, 0.0), uMoonDir) + vec3(1e-4, 0.0, 0.0));
+    vec3 mu = cross(uMoonDir, mr);
+    vec2 luv = vec2(dot(dir, mr), dot(dir, mu)) / 0.022;
+    float r2 = dot(luv, luv);
+    if (r2 < 1.0) {
+      float z = sqrt(max(0.0, 1.0 - r2));
+      float mare = smoothstep(0.48, 0.63, fbm4(luv * 1.7 + vec2(3.7, 1.2)));
+      float crat = fbm4(luv * 5.0 + vec2(1.3, 8.2));
+      vec3 mc = mix(vec3(0.86, 0.90, 0.98), vec3(0.47, 0.53, 0.68), mare * 0.78);
+      mc *= 0.82 + 0.34 * crat;
+      mc *= 0.55 + 0.55 * z;
+      mc = mix(mc, mc * vec3(1.0, 0.82, 0.65), uGoldK * 0.45);
+      col = mix(col, mc * 1.65, smoothstep(1.0, 0.86, r2) * moonVis);
+    }
+  }
+
+  // Высокие перистые облака.
+  float cloudH = smoothstep(-0.012, 0.11, h);
+  if (h > -0.03) {
+    float inv = 1.0 / (max(h, 0.0) + 0.17);
+    vec2 cuv = dir.xz * inv;
+    vec2 drift = uWindDir * uTime * 0.019 * uCloudSpeed + vec2(uTime * 0.0035, uTime * 0.0018);
+    vec2 p = cuv * 0.82 + drift;
+
+    vec2 pc = vec2(p.x * 0.65 + p.y * 0.35, -p.x * 0.35 + p.y * 0.65) * vec2(0.72, 1.9) + vec2(uTime * 0.004, 1.7);
+    float ci = fbm4(pc * 0.9 + 5.0);
+    float ci2 = fbm3(pc * 2.3 - uTime * 0.006 + 9.0);
+    float cir = smoothstep(0.50, 0.76, ci * 0.74 + ci2 * 0.26) * smoothstep(0.02, 0.3, h) * (0.35 + 0.25 * (1.0 - uOvercast));
+    vec3 cirCol = mix(uCloudShade, uCloudLit, 0.72 + 0.2 * uGoldK) * 1.02;
+    col = mix(col, cirCol, cir * 0.55);
+
+    vec2 sdir = normalize(uLightDir.xz + vec2(1e-4, 2e-4));
+    float ca;
+    vec3 cc = cloudColor(p, sdir, uCloudThreshold, ca);
+    float a = ca * cloudH;
+    col = mix(col, cc, clamp(a, 0.0, 1.0));
+
+    if (uStorm > 0.001) {
+      vec2 ps = p * 1.35 + vec2(uTime * 0.045, uTime * 0.02) * uCloudSpeed + vec2(11.0, 3.0);
+      float sc = fbm4(ps) * 0.68 + fbm3(ps * 2.7 - vec2(uTime * 0.03, 0.0)) * 0.32;
+      float sm = smoothstep(0.43, 0.66, sc) * cloudH;
+      vec3 scCol = mix(uCloudShade * 0.58, uCloudLit * 0.64, clamp(sc * 1.35 - 0.16, 0.0, 1.0));
+      scCol += vec3(0.65, 0.74, 0.95) * uFlash * (0.4 + 0.9 * sc);
+      col = mix(col, scCol, sm * uStorm * 0.8);
+    }
+  }
+
+  // Дымка у горизонта и линия горизонта.
+  col = mix(col, uFogColor, exp(-max(h, 0.0) * 15.0) * 0.52);
+  col += vec3(0.28, 0.33, 0.44) * uFlash * exp(-abs(h) * 5.0);
+  col = mix(uFogColor, col, smoothstep(-0.035, 0.03, h));
+  fragColor = vec4(max(col, 0.0), 1.0);
+}`;
+
+  // ============================== ЗЕМЛЯ ==============================
+  const TERRAIN_VS = `${COMMON}
+layout(location = 0) in vec2 aGrid;
+uniform mat4 uVP;
+uniform vec3 uCam;
+uniform float uExtent;
+out vec3 vWorld;
+out vec3 vNormal;
+out float vDist;
+void main(){
+  vec2 a = abs(aGrid);
+  vec2 off = sign(aGrid) * pow(a, vec2(2.2)) * uExtent;
+  vec2 wp = uCam.xz + off;
+  float y = terrainHeight(wp);
+  float e = 0.4 + length(off) * 0.02;
+  float hx = terrainHeight(wp + vec2(e, 0.0)) - terrainHeight(wp - vec2(e, 0.0));
+  float hz = terrainHeight(wp + vec2(0.0, e)) - terrainHeight(wp - vec2(0.0, e));
+  vNormal = normalize(vec3(-hx, 2.0 * e, -hz));
+  vWorld = vec3(wp.x, y, wp.y);
+  vDist = length(off);
+  gl_Position = uVP * vec4(vWorld, 1.0);
+}
+`;
+
+  const TERRAIN_FS = `${COMMON}
+${SHADOW}
+in vec3 vWorld;
+in vec3 vNormal;
+in float vDist;
+out vec4 fragColor;
+uniform vec3 uCam, uLightDir, uLightCol, uAmbTop, uAmbBot, uFogColor;
+uniform float uFogDensity, uTime, uWetness, uFlash, uShadowStrength;
+uniform vec4 uWind;
+${CLOUDSHADOW}
+void main(){
+  vec2 p = vWorld.xz;
+  vec3 N = normalize(vNormal);
+  vec3 L = normalize(uLightDir);
+  float n1 = fbm4(p * 0.055);
+  float n2 = fbm4(p * 0.55 + vec2(3.1, 7.7));
+  float n3 = vnoise(p * 7.0);
+  float n4 = vnoise(p * 31.0);
+
+  // Ближняя земля: тёмная почва с соломой.
+  vec3 soil = mix(vec3(0.10, 0.072, 0.042), vec3(0.27, 0.19, 0.095), n2 * 0.8 + n3 * 0.2);
+  soil += vec3(0.22, 0.16, 0.07) * smoothstep(0.58, 0.82, vnoise(vec2(p.x * 17.0, p.y * 5.0) + n2 * 4.0)) * 0.45;
+  soil *= 0.8 + 0.4 * n4;
+
+  // Дальняя пшеничная «скатерть» с бегущими волнами ветра.
+  float wave = sin(dot(p, uWind.xy) * 0.15 - uTime * (1.1 + uWind.z * 1.9) + n1 * 5.0);
+  float gustN = vnoise(p * 0.022 - uWind.xy * uTime * (0.18 + uWind.z * 0.25) + vec2(4.3, 1.1));
+  float waveAmt = 0.35 + 0.65 * uWind.z;
+  float canopyLight = 0.5 + 0.22 * wave * waveAmt + 0.18 * (gustN - 0.5) * uWind.w * 2.0;
+  vec3 canopy = mix(vec3(0.20, 0.12, 0.035), vec3(0.64, 0.44, 0.13), clamp(canopyLight + (n1 - 0.5) * 0.55, 0.0, 1.0));
+  canopy = mix(canopy, vec3(0.42, 0.37, 0.12), smoothstep(0.55, 0.85, n2) * 0.28);
+  canopy *= 0.82 + 0.36 * n3;
+
+  float farBlend = smoothstep(26.0, 95.0, vDist);
+  vec3 albedo = mix(soil, canopy, farBlend);
+  albedo *= mix(1.0, 0.58, uWetness);
+
+  float ndl = max(dot(N, L), 0.0);
+  float sh = mix(1.0, shadowSample(vWorld, N, L), uShadowStrength);
+  float csh = cloudShadowAt(p);
+  vec3 direct = uLightCol * ndl * sh * csh;
+  vec3 amb = mix(uAmbBot, uAmbTop, 0.5 + 0.5 * N.y);
+  vec3 col = albedo * (direct * 1.05 + amb * 0.95);
+  col *= mix(1.0, 0.82 + 0.36 * canopyLight, farBlend * 0.65);
+
+  vec3 V = normalize(uCam - vWorld);
+  vec3 H = normalize(L + V);
+  float spec = pow(max(dot(N, H), 0.0), 48.0);
+  col += uLightCol * spec * uWetness * (0.25 + 0.9 * farBlend) * sh * csh;
+
+  float puddle = smoothstep(0.34, 0.17, n2) * uWetness * (1.0 - farBlend);
+  vec3 skyRef = mix(uAmbTop * 1.6, uFogColor, 0.35);
+  col = mix(col, skyRef * 0.9 + uLightCol * spec * 1.5, puddle * 0.55);
+  col += albedo * uFlash * 0.55;
+
+  float dist = length(uCam - vWorld);
+  float fa = max(fogAmount(dist, uFogDensity), smoothstep(4200.0, 6300.0, dist));
+  col = mix(col, uFogColor, fa);
+  fragColor = vec4(col, 1.0);
+}`;
+
+  // ============================== ПШЕНИЦА: ОБЪЁМНЫЙ LOD0 ==============================
+  const SOLID_VS = `${COMMON}
+${WIND}
+layout(location = 0) in vec3 aPoint;
+layout(location = 1) in float aWidth;
+layout(location = 2) in float aSide;
+layout(location = 3) in float aT;
+layout(location = 4) in float aPart;
+layout(location = 5) in float aStem;
+layout(location = 6) in float aFlutter;
+uniform mat4 uVP;
+uniform vec3 uCam;
+uniform vec2 uNodeOrigin;
+uniform float uNodeSize;
+uniform int uM;
+uniform float uSeed;
+uniform sampler2D uTrample;
+uniform float uTrampleSize;
+out vec3 vWorld;
+out vec3 vNormal;
+out float vPart;
+out float vT;
+out vec3 vTint;
+out float vStemHue;
+void main(){
+  int id = gl_InstanceID;
+  int m = uM;
+  ivec2 cell = ivec2(id % m, id / m);
+  float cs = uNodeSize / float(m);
+  vec2 cellBase = uNodeOrigin + (vec2(cell) + 0.5) * cs;
+  vec2 rnd = hash22(vec2(cell) + vec2(uSeed * 13.7, uSeed * 7.3) + uNodeOrigin * 0.137);
+  vec2 wxz = cellBase + (rnd - 0.5) * cs * 0.94;
+  float r1 = hash12(vec2(cell) * 1.37 + uSeed * 5.1 + 3.7);
+  float r2 = hash12(vec2(cell) * 2.11 + uSeed * 9.3 + 7.1);
+  float r3 = hash12(vec2(cell) * 0.73 + uSeed * 3.7 + 1.9);
+  float baseY = terrainHeight(wxz);
+  float hScale = 0.9 + r1 * 0.3;
+  float yaw = r2 * 6.2831853;
+  float cy = cos(yaw), sy = sin(yaw);
+  mat2 rot = mat2(cy, -sy, sy, cy);
+  vec2 lxz = rot * aPoint.xz;
+
+  vec4 tr = texture(uTrample, wxz / uTrampleSize);
+  float press = tr.r, flat_ = tr.g;
+  vec2 td = tr.ba * 2.0 - 1.0;
+  float tdl = length(td);
+  td = tdl > 1e-4 ? td / tdl : vec2(0.0);
+
+  float stemPhase = aStem * 2.399 + r3 * 6.283 + hash12(vec2(cell) * 0.57 + uSeed) * 0.6;
+  vec2 lean = windLean(wxz + rot * vec2(aStem * 0.07, 0.0), stemPhase);
+  lean += td * press * 1.25 * (0.55 + 0.45 * flat_);
+  lean += vec2(-td.y, td.x) * press * 0.14 * sin(aStem * 2.1 + r1 * 6.0);
+
+  float hMul = 1.0 - flat_ * 0.62 - press * 0.12;
+  float tt = aT * (1.0 - flat_ * 0.45);
+  float tt2 = tt * tt;
+  float bendK = min(dot(lean, lean), 1.3);
+  float yLocal = aPoint.y * hScale * hMul;
+  vec3 pos = vec3(wxz.x + lxz.x, baseY + yLocal, wxz.y + lxz.y);
+  pos.xz += lean * tt2 * hScale * 1.45;
+  pos.y -= yLocal * 0.26 * bendK * tt2;
+  pos.xz += vec2(-uWind.y, uWind.x) * sin(uTime * (2.2 + uWind.z * 3.0) + stemPhase * 4.0 + aT * 3.0) * aFlutter * (0.018 + 0.062 * uWind.z) * aT;
+
+  vec3 toCam = uCam - pos;
+  vec3 right = normalize(cross(vec3(0.0, 1.0, 0.0), toCam) + vec3(1e-5, 0.0, 0.0));
+  pos += right * aSide * aWidth * (0.85 + 0.15 * hScale);
+
+  vWorld = pos;
+  vNormal = normalize(vec3(-lean.x * 0.7 * aT, 1.0, -lean.y * 0.7 * aT));
+  vPart = aPart; vT = aT;
+  vTint = vec3(r1, r2, r3);
+  vStemHue = r3;
+  gl_Position = uVP * vec4(pos, 1.0);
+}
+`;
+
+  const SOLID_FS = `${COMMON}
+${SHADOW}
+in vec3 vWorld;
+in vec3 vNormal;
+in float vPart;
+in float vT;
+in vec3 vTint;
+in float vStemHue;
+out vec4 fragColor;
+uniform vec3 uCam, uLightDir, uLightCol, uAmbTop, uAmbBot, uFogColor;
+uniform float uFogDensity, uTime, uWetness, uFlash;
+uniform vec4 uWind;
+${CLOUDSHADOW}
+void main(){
+  vec3 V = normalize(uCam - vWorld);
+  vec3 L = normalize(uLightDir);
+  vec3 N = normalize(vNormal);
+  float ndl = max(dot(N, L), 0.0);
+  float back = pow(max(dot(-V, L), 0.0), 2.0);
+  float sh = shadowSample(vWorld, N, L);
+  float csh = cloudShadowAt(vWorld.xz);
+  float ao = mix(0.34, 1.0, smoothstep(0.0, 0.42, vT));
+
+  vec3 albedo;
+  if (vPart < 0.5) {
+    albedo = mix(vec3(0.13, 0.09, 0.035), vec3(0.62, 0.44, 0.14), smoothstep(0.08, 0.75, vT));
+    albedo = mix(albedo, albedo * vec3(1.08, 0.95, 0.78), vStemHue);
+  } else if (vPart < 1.5) {
+    albedo = mix(vec3(0.10, 0.12, 0.035), vec3(0.50, 0.37, 0.11), smoothstep(0.0, 0.8, vT));
+    albedo = mix(albedo, vec3(0.42, 0.34, 0.10), vStemHue * 0.6);
+  } else if (vPart < 2.5) {
+    albedo = mix(vec3(0.50, 0.29, 0.07), vec3(0.93, 0.65, 0.22), smoothstep(0.98, 1.24, vT));
+    albedo *= 0.84 + 0.32 * vStemHue;
+  } else {
+    albedo = mix(vec3(0.56, 0.42, 0.15), vec3(0.88, 0.70, 0.33), vStemHue);
+  }
+  albedo *= 0.88 + 0.24 * vTint.x;
+  albedo *= mix(vec3(1.0), vec3(1.08, 0.95, 0.82), vStemHue * 0.8);
+  albedo *= 0.9 + 0.2 * vnoise(vWorld.xz * 3.0);
+
+  vec3 direct = uLightCol * (ndl * 0.74 + back * 0.36) * sh * csh;
+  vec3 ambient = mix(uAmbBot, uAmbTop, 0.45 + 0.55 * N.y) * ao;
+  vec3 col = albedo * (direct + ambient * 0.78);
+  vec3 H = normalize(L + V);
+  float spec = pow(max(dot(N, H), 0.0), 36.0) * ((vPart > 1.5 && vPart < 2.5) ? 0.55 : 0.08) * sh * (1.0 - uWetness * 0.3);
+  col += uLightCol * spec * csh;
+  col += albedo * uFlash * 0.55;
+
+  float dist = length(uCam - vWorld);
+  col = mix(col, uFogColor, fogAmount(dist, uFogDensity));
+  fragColor = vec4(col, 1.0);
+}
+`;
+
+  // ============================== ПШЕНИЦА: КАРТОЧКИ LOD1..4 ==============================
+  const CARD_VS = `${COMMON}
+${WIND}
+layout(location = 0) in vec3 aPos;
+layout(location = 1) in vec2 aUV;
+uniform mat4 uVP;
+uniform vec3 uCam;
+uniform vec2 uNodeOrigin;
+uniform float uNodeSize;
+uniform int uM;
+uniform int uLod;
+uniform float uSeed;
+uniform sampler2D uTrample;
+uniform float uTrampleSize;
+out vec3 vWorld;
+out vec3 vNormal;
+out vec2 vUV;
+out vec3 vTint;
+void main(){
+  int id = gl_InstanceID;
+  int m = uM;
+  ivec2 cell = ivec2(id % m, id / m);
+  float cs = uNodeSize / float(m);
+  vec2 cellBase = uNodeOrigin + (vec2(cell) + 0.5) * cs;
+  vec2 rnd = hash22(vec2(cell) + vec2(uSeed * 13.7, uSeed * 7.3) + uNodeOrigin * 0.137 + float(uLod) * 31.1);
+  vec2 wxz = cellBase + (rnd - 0.5) * cs * 0.94;
+  float r1 = hash12(vec2(cell) * 1.37 + uSeed * 5.1 + 3.7);
+  float r2 = hash12(vec2(cell) * 2.11 + uSeed * 9.3 + 7.1);
+  float r3 = hash12(vec2(cell) * 0.73 + uSeed * 3.7 + 1.9);
+  float baseY = terrainHeight(wxz);
+  float hScale = 0.88 + r1 * 0.3;
+  float yaw = r2 * 6.2831853;
+  float cy = cos(yaw), sy = sin(yaw);
+  mat2 rot = mat2(cy, -sy, sy, cy);
+
+  vec2 offXZ;
+  if (uLod >= 3) {
+    vec3 toCam = uCam - vec3(wxz.x, baseY + 0.6, wxz.y);
+    vec2 right = normalize(vec2(toCam.z, -toCam.x) + vec2(1e-5, 0.0));
+    float w = (uLod == 3 ? 1.08 : 1.32) * (0.9 + r1 * 0.2);
+    offXZ = right * (aPos.x * w);
+  } else {
+    offXZ = rot * aPos.xz;
+  }
+
+  vec4 tr = texture(uTrample, wxz / uTrampleSize);
+  float press = tr.r, flat_ = tr.g;
+  vec2 td = tr.ba * 2.0 - 1.0;
+  float tdl = length(td);
+  td = tdl > 1e-4 ? td / tdl : vec2(0.0);
+  float phase = r3 * 6.283 + 1.7;
+  vec2 lean = windLean(wxz, phase);
+  lean += td * press * 1.15 * (0.55 + 0.45 * flat_);
+
+  float tt = aPos.y * (1.0 - flat_ * 0.45);
+  float tt2 = tt * tt;
+  float bendK = min(dot(lean, lean), 1.3);
+  vec2 xz = wxz + offXZ + lean * tt2 * hScale * 1.45;
+  float yLocal = aPos.y * hScale * (1.0 - flat_ * 0.62 - press * 0.1);
+  float y = baseY + yLocal - yLocal * 0.26 * bendK * tt2;
+  vWorld = vec3(xz.x, y, xz.y);
+  vNormal = normalize(vec3(-lean.x * 0.6 * aPos.y, 1.0, -lean.y * 0.6 * aPos.y));
+  vUV = aUV;
+  vTint = vec3(r1, r2, r3);
+  gl_Position = uVP * vec4(vWorld, 1.0);
+}
+`;
+
+  const CARD_FS = `${COMMON}
+${SHADOW}
+in vec3 vWorld;
+in vec3 vNormal;
+in vec2 vUV;
+in vec3 vTint;
+out vec4 fragColor;
+uniform sampler2D uCardTex;
+uniform vec3 uCam, uLightDir, uLightCol, uAmbTop, uAmbBot, uFogColor;
+uniform float uFogDensity, uTime, uFlash, uAlphaCut, uCardBright;
+uniform vec4 uWind;
+${CLOUDSHADOW}
+void main(){
+  vec4 t = texture(uCardTex, vUV);
+  if (t.a < uAlphaCut) discard;
+  vec3 V = normalize(uCam - vWorld);
+  vec3 L = normalize(uLightDir);
+  vec3 N = normalize(vNormal);
+  float ndl = max(dot(N, L), 0.0);
+  float back = pow(max(dot(-V, L), 0.0), 2.0);
+  float sh = shadowSample(vWorld, N, L);
+  float csh = cloudShadowAt(vWorld.xz);
+  vec3 albedo = t.rgb / max(t.a, 1e-4);
+  albedo *= uCardBright * (0.86 + 0.24 * vTint.x) * mix(vec3(1.0), vec3(1.06, 0.97, 0.85), vTint.y);
+  vec3 direct = uLightCol * (ndl * 0.42 + 0.20 + back * 0.42) * mix(0.45, 1.0, sh) * csh;
+  vec3 ambient = mix(uAmbBot, uAmbTop, 0.75) * 0.78;
+  vec3 col = albedo * (direct + ambient);
+  vec3 H = normalize(L + V);
+  col += uLightCol * pow(max(dot(N, H), 0.0), 24.0) * 0.16 * sh * albedo;
+  col += albedo * uFlash * 0.5;
+  float dist = length(uCam - vWorld);
+  col = mix(col, uFogColor, fogAmount(dist, uFogDensity));
+  fragColor = vec4(col, 1.0);
+}
+`;
+
+  const SHADOW_SOLID_FS = `#version 300 es
+precision highp float;
+void main(){}
+`;
+  const SHADOW_CARD_FS = `#version 300 es
+precision highp float;
+in vec2 vUV;
+uniform sampler2D uCardTex;
+uniform float uAlphaCut;
+void main(){ if (texture(uCardTex, vUV).a < uAlphaCut) discard; }
+`;
+
+  // ============================== СЛЕДЫ / ПРИТАПТЫВАНИЕ ==============================
+  const TRAMPLE_FS = `#version 300 es
+precision highp float;
+in vec2 vUV;
+out vec4 fragColor;
+uniform sampler2D uPrev;
+uniform float uDecay;
+uniform float uTileSize;
+uniform int uStampCount;
+uniform vec4 uStamps[8];
+void main(){
+  vec4 s = texture(uPrev, vUV);
+  float press = s.r * uDecay;
+  float flat_ = s.g * uDecay;
+  vec2 dir = (s.ba * 2.0 - 1.0) * uDecay;
+  vec2 world = vUV * uTileSize;
+  for (int i = 0; i < 8; i++) {
+    if (i >= uStampCount) break;
+    vec4 st = uStamps[i];
+    vec2 d = world - st.xy;
+    d -= floor(d / uTileSize + 0.5) * uTileSize;
+    float r = st.z;
+    float dist = length(d);
+    float w = 1.0 - smoothstep(r * 0.22, r, dist);
+    float strength = st.w;
+    press = max(press, w * strength);
+    float fw = 1.0 - smoothstep(0.0, r * 0.72, dist);
+    flat_ = max(flat_, fw * strength);
+    vec2 dn = d / max(dist, 1e-3);
+    dir += dn * w * strength * 0.95;
+  }
+  float dl = length(dir);
+  if (dl > 1.0) dir /= dl;
+  fragColor = vec4(clamp(press, 0.0, 1.0), clamp(flat_, 0.0, 1.0), dir * 0.5 + 0.5);
+}
+`;
+
+  // ============================== ДОЖДЬ ==============================
+  // Каждая капля живёт свой цикл: скорость, высота, длина, наклон, толщина и яркость случайны,
+  // а на каждом новом витке капля появляется в новом месте — потоки не повторяются и не выстраиваются в сетку.
+  const RAIN_VS = `${COMMON}
+layout(location = 0) in vec2 aCorner;
+uniform mat4 uVP;
+uniform vec3 uCam;
+uniform float uTime;
+uniform vec4 uWind;
+uniform float uRain;
+out vec2 vUV;
+out float vFade;
+void main(){
+  float fi = float(gl_InstanceID) + 1.0;
+  float spd = 16.0 + 14.0 * hash11(fi * 3.11 + 1.7);
+  float rangeY = 14.0 + 4.5 * hash11(fi * 5.73 + 2.9);
+  float phase = hash11(fi * 7.31 + 0.3) * 43.0;
+  float tt = uTime * spd + phase;
+  float cycle = floor(tt / rangeY);
+  float fall = fract(tt / rangeY);
+  float hc = hash11(fi * 13.7 + cycle * 7.13 + 0.9);
+  float on = step(hash11(fi * 9.1 + cycle * 3.7 + 0.2), clamp(uRain * 1.12, 0.0, 1.0));
+  vec2 rnd = hash22(vec2(fi * 1.31 + cycle * 17.3, cycle * 5.7 + fi * 0.17));
+  vec2 rnd2 = hash22(vec2(fi * 0.73 + cycle * 9.1 + 4.2, fi * 2.9 + 1.3));
+  float box = 32.0;
+  vec2 rel = mod(rnd * box - uCam.xz, box) - box * 0.5;
+  float wstr = (0.25 + uWind.z * 0.55) * uWind.w;
+  vec2 wdir = uWind.xy * wstr + (rnd2 - 0.5) * 0.95;
+  float dropH = 12.5 + rnd2.x * 3.0;
+  vec3 topPos = vec3(uCam.x + rel.x, uCam.y + dropH, uCam.z + rel.y);
+  vec3 pos0 = topPos - vec3(wdir.x, 1.0, wdir.y) * (fall * rangeY);
+  vec3 vel = normalize(vec3(wdir.x * 1.25, -1.0, wdir.y * 1.25));
+  float len = (0.18 + 0.38 * hc) * (0.8 + 0.4 * rnd2.y) + uWind.z * 0.20;
+  vec3 toCam = normalize(uCam - pos0);
+  vec3 right = normalize(cross(vel, toCam) + vec3(1e-5, 0.0, 0.0));
+  float wid = 0.0055 + 0.0075 * hc;
+  vec3 p = pos0 + vel * (aCorner.y * len) + right * (aCorner.x * wid);
+  p = mix(uCam + vec3(0.0, -80.0, 0.0), p, on);
+  gl_Position = uVP * vec4(p, 1.0);
+  vUV = aCorner;
+  float dcam = length(pos0 - uCam);
+  float dfade = smoothstep(0.45, 1.7, dcam) * (1.0 - smoothstep(12.0, 18.0, dcam));
+  vFade = on * (0.5 + 0.8 * hc) * dfade * smoothstep(0.0, 0.05, fall) * (1.0 - smoothstep(0.84, 1.0, fall));
+}
+`;
+  const RAIN_FS = `#version 300 es
+precision highp float;
+in vec2 vUV;
+in float vFade;
+out vec4 fragColor;
+uniform float uRain;
+uniform vec3 uRainCol;
+void main(){
+  float side = 1.0 - abs(vUV.x);
+  float along = smoothstep(0.0, 0.16, vUV.y) * (1.0 - smoothstep(0.62, 1.0, vUV.y));
+  float a = side * along * vFade * (0.26 + 0.32 * uRain);
+  if (a < 0.003) discard;
+  fragColor = vec4(uRainCol, a);
+}
+`;
+
+  // Брызги: каждая капля, падая на верхушку колосьев, рождает расходящееся кольцо.
+  // Квад лежит горизонтально на высоте пшеницы, кольцо расширяется и гаснет за ~0.3–0.5 с.
+  const SPLASH_VS = `${COMMON}
+layout(location = 0) in vec2 aCorner;
+uniform mat4 uVP;
+uniform vec3 uCam;
+uniform float uTime;
+uniform float uRain;
+out vec2 vUV;
+out float vF;
+out float vFade;
+void main(){
+  float fi = float(gl_InstanceID) + 1.0;
+  float life = 0.30 + 0.22 * hash11(fi * 2.7 + 0.4);
+  float phase = hash11(fi * 5.1 + 1.3) * 31.0;
+  float tt = uTime / life + phase;
+  float cyc = floor(tt);
+  float f = fract(tt);
+  float on = step(hash11(fi * 4.3 + cyc * 6.1 + 0.8), clamp(uRain * 1.15, 0.0, 1.0));
+  vec2 rnd = hash22(vec2(fi * 1.9 + cyc * 11.7, fi * 0.37 + cyc * 4.9));
+  float box = 15.0;
+  vec2 rel = mod(rnd * box - uCam.xz, box) - box * 0.5;
+  vec2 wp = uCam.xz + rel;
+  float h = terrainHeight(wp) + 1.24 + (rnd.x - 0.5) * 0.18;
+  float dist = length(vec3(rel.x, uCam.y - h, rel.y));
+  float size = 0.07 + 0.08 * hash11(fi * 3.3 + cyc * 1.7);
+  vec3 p = vec3(wp.x + aCorner.x * size, h, wp.y + aCorner.y * size);
+  float fade = on * (1.0 - smoothstep(6.5, 10.0, dist)) * smoothstep(0.6, 1.5, dist);
+  p = mix(uCam + vec3(0.0, -80.0, 0.0), p, step(0.001, fade));
+  gl_Position = uVP * vec4(p, 1.0);
+  vUV = aCorner;
+  vF = f;
+  vFade = fade;
+}
+`;
+  const SPLASH_FS = `#version 300 es
+precision highp float;
+in vec2 vUV;
+in float vF;
+in float vFade;
+out vec4 fragColor;
+uniform vec3 uRainCol;
+void main(){
+  float d = length(vUV);
+  float r = mix(0.16, 0.86, sqrt(vF));
+  float w = mix(0.15, 0.05, vF);
+  float ring = smoothstep(r - w, r, d) * (1.0 - smoothstep(r, r + w, d));
+  float core = (1.0 - smoothstep(0.0, 0.30, d)) * (1.0 - smoothstep(0.0, 0.45, vF));
+  float a = (ring * 0.8 + core * 0.9) * (1.0 - vF) * (1.0 - vF) * vFade;
+  if (a < 0.004) discard;
+  fragColor = vec4(uRainCol, a * 0.55);
+}
+`;
+
+  // ============================== ПОСТ-ОБРАБОТКА ==============================
+  const BRIGHT_FS = `#version 300 es
+precision highp float;
+in vec2 vUV;
+out vec4 fragColor;
+uniform sampler2D uScene;
+uniform float uThreshold;
+void main(){
+  vec3 c = texture(uScene, vUV).rgb;
+  float l = max(c.r, max(c.g, c.b));
+  float k = max(l - uThreshold, 0.0) / max(l, 1e-4);
+  fragColor = vec4(c * k, 1.0);
+}
+`;
+  const BLUR_FS = `#version 300 es
+precision highp float;
+in vec2 vUV;
+out vec4 fragColor;
+uniform sampler2D uTex;
+uniform vec2 uDir;
+void main(){
+  vec3 c = texture(uTex, vUV).rgb * 0.227027;
+  c += (texture(uTex, vUV + uDir * 1.384615).rgb + texture(uTex, vUV - uDir * 1.384615).rgb) * 0.316216;
+  c += (texture(uTex, vUV + uDir * 3.230769).rgb + texture(uTex, vUV - uDir * 3.230769).rgb) * 0.070270;
+  fragColor = vec4(c, 1.0);
+}
+`;
+  const FINAL_FS = `#version 300 es
+precision highp float;
+in vec2 vUV;
+out vec4 fragColor;
+uniform sampler2D uScene;
+uniform sampler2D uBloom;
+uniform vec2 uTexel;
+uniform float uTime, uBloomStr, uExposure, uFxaa, uContrast, uSat, uVig, uGrain;
+float luma(vec3 c){ return dot(c, vec3(0.299, 0.587, 0.114)); }
+vec3 aces(vec3 x){ return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0); }
+void main(){
+  vec2 uv = vUV;
+  vec3 rgbM = texture(uScene, uv).rgb;
+  vec3 col = rgbM;
+  if (uFxaa > 0.5) {
+    vec3 rgbNW = texture(uScene, uv + vec2(-1.0, -1.0) * uTexel).rgb;
+    vec3 rgbNE = texture(uScene, uv + vec2( 1.0, -1.0) * uTexel).rgb;
+    vec3 rgbSW = texture(uScene, uv + vec2(-1.0,  1.0) * uTexel).rgb;
+    vec3 rgbSE = texture(uScene, uv + vec2( 1.0,  1.0) * uTexel).rgb;
+    float lM = luma(rgbM), lNW = luma(rgbNW), lNE = luma(rgbNE), lSW = luma(rgbSW), lSE = luma(rgbSE);
+    float lMin = min(lM, min(min(lNW, lNE), min(lSW, lSE)));
+    float lMax = max(lM, max(max(lNW, lNE), max(lSW, lSE)));
+    vec2 dir = vec2(-((lNW + lNE) - (lSW + lSE)), ((lNW + lSW) - (lNE + lSE)));
+    float dirReduce = max((lNW + lNE + lSW + lSE) * 0.25 * 0.125, 0.0078125);
+    float rcp = 1.0 / (min(abs(dir.x), abs(dir.y)) + dirReduce);
+    dir = clamp(dir * rcp, vec2(-8.0), vec2(8.0)) * uTexel;
+    vec3 rgbA = 0.5 * (texture(uScene, uv + dir * (1.0 / 3.0 - 0.5)).rgb + texture(uScene, uv + dir * (2.0 / 3.0 - 0.5)).rgb);
+    vec3 rgbB = rgbA * 0.5 + 0.25 * (texture(uScene, uv - dir * 0.5).rgb + texture(uScene, uv + dir * 0.5).rgb);
+    float lB = luma(rgbB);
+    col = (lB < lMin || lB > lMax) ? rgbA : rgbB;
+  }
+  col += texture(uBloom, uv).rgb * uBloomStr;
+  col = aces(col * uExposure);
+  col = (col - 0.5) * uContrast + 0.5;
+  float l = luma(col);
+  col = mix(vec3(l), col, uSat);
+  // Мягкое киношное разделение тонов: тёплые света, холодноватые тени.
+  col = mix(col, col * vec3(1.025, 1.0, 0.965), smoothstep(0.45, 1.0, l));
+  col += vec3(-0.006, 0.002, 0.012) * (1.0 - smoothstep(0.0, 0.45, l));
+  col = pow(max(col, 0.0), vec3(0.98));
+  vec2 q = uv - 0.5;
+  col *= 1.0 - dot(q, q) * uVig;
+  float g = fract(sin(dot(gl_FragCoord.xy + uTime * 11.0, vec2(12.9898, 78.233))) * 43758.5453);
+  col += (g - 0.5) * uGrain;
+  fragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+}
+`;
+
+  W.Shaders = {
+    COMMON, SHADOW, WIND, CLOUDSHADOW, FULLSCREEN_VS,
+    SKY_FS, TERRAIN_VS, TERRAIN_FS,
+    SOLID_VS, SOLID_FS, CARD_VS, CARD_FS, SHADOW_SOLID_FS, SHADOW_CARD_FS,
+    TRAMPLE_FS, RAIN_VS, RAIN_FS, SPLASH_VS, SPLASH_FS,
+    BRIGHT_FS, BLUR_FS, FINAL_FS
+  };
+})(window);
