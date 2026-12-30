@@ -201,8 +201,14 @@
   drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('drag'); });
   drop.addEventListener('dragleave', () => drop.classList.remove('drag'));
   drop.addEventListener('drop', (e) => { e.preventDefault(); drop.classList.remove('drag'); setUserFiles(e.dataTransfer.files); });
-  $('prevTrack').addEventListener('click', () => { audio.unlock(); if (!audio.externalTracks.length) audio.setExternalTracks(manifest, true); else audio.nextTrack(-1); });
-  $('nextTrack').addEventListener('click', () => { audio.unlock(); if (!audio.externalTracks.length) audio.setExternalTracks(manifest, true); else audio.nextTrack(1); });
+  function switchMusic(dir) {
+    audio.unlock();
+    if (audio.externalTracks.length) audio.nextTrack(dir);
+    else if (manifest.length) audio.setExternalTracks(manifest, true);
+    else audio.nextTrack(dir);
+  }
+  $('prevTrack').addEventListener('click', () => switchMusic(-1));
+  $('nextTrack').addEventListener('click', () => switchMusic(1));
 
   // ---------- Переходы меню / пауза ----------
   function requestLock() {
@@ -264,6 +270,7 @@
     else if (c === 'Digit4') setWeather('storm');
     else if (c === 'KeyR') nextWeather();
     else if (c === 'KeyT') setTimeSpeed(S.timeSpeed === 1 ? 10 : S.timeSpeed === 10 ? 60 : 1);
+    else if (c === 'KeyM') switchMusic(1);
     else if (c === 'KeyF') document.body.classList.toggle('hud-off');
     else if (c === 'KeyH') document.body.classList.toggle('hint-off');
     if (c === 'Space' || c.startsWith('Arrow')) e.preventDefault();
@@ -368,8 +375,8 @@
         }
         bob = Math.sin((S.stepAccum / stride) * Math.PI) * 0.028 * clamp(speedK, 0, 1.4);
       }
-      // Постоянное приминание вокруг идущего.
-      stamps.push([S.x, S.z, 0.52, 0.44 + 0.16 * clamp(speedK, 0, 1.2)]);
+      // Постоянное приминание вокруг идущего: широкий плотный след без разрывов между шагами.
+      stamps.push([S.x, S.z, 0.56, 0.86 + 0.1 * clamp(speedK, 0, 1.2)]);
     }
 
     const dayT = World.dayTFromCycle(S.cycleTime);

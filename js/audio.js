@@ -19,6 +19,12 @@
   ];
   const MEL_TIMES = [0.4, 1.5, 2.45, 3.35, 4.25, 5.3, 6.2, 7.05];
   const CHORD_LEN = 8.0;
+  // Настроения встроенной темы: переключаются клавишей M, если внешний плейлист не загружен.
+  const MOODS = [
+    { name: 'Золотой ветер', tr: 0, bright: 0 },
+    { name: 'Тихий вечер', tr: -3, bright: -140 },
+    { name: 'Высокое небо', tr: 2, bright: 180 }
+  ];
 
   function AudioEngine() {
     this.ctx = null; this.started = false; this.mode = 'menu';
@@ -26,7 +32,7 @@
     this.wx = { wind: 0.3, rain: 0, storm: 0, night: 0, gust: 0.3 };
     this.nodes = {};
     this.noiseBuf = null;
-    this.genTimer = null; this.genNext = 0; this.chordIdx = 0;
+    this.genTimer = null; this.genNext = 0; this.chordIdx = 0; this.mood = 0;
     this.externalTracks = []; this.externalIdx = 0; this.externalOn = false;
     this.audioEl = null; this.mediaSrc = null;
     this.onTrack = null;
@@ -225,7 +231,7 @@
     if (this.genNext < now - 0.4) this.genNext = now + 0.15;
     while (this.genNext < now + 1.0) {
       const c = CHORDS[this.chordIdx % CHORDS.length];
-      this._playChord(c, this.genNext, this.chordIdx);
+      this._playChord(c, this.genNext, this.chordIdx, MOODS[this.mood]);
       this.chordIdx++;
       this.genNext += CHORD_LEN;
     }
@@ -237,10 +243,11 @@
     if (wet > 0) { const g = this.ctx.createGain(); g.gain.value = wet; node.connect(g); g.connect(N.reverbSend); }
   };
 
-  AudioEngine.prototype._playChord = function (chord, t0, idx) {
+  AudioEngine.prototype._playChord = function (chord, t0, idx, mood) {
     const ctx = this.ctx, N = this.nodes;
+    const tr = mood ? mood.tr : 0, bright = mood ? mood.bright : 0;
     // Тёплый пэд.
-    const padF = ctx.createBiquadFilter(); padF.type = 'lowpass'; padF.frequency.value = 780 + (idx % 3) * 90; padF.Q.value = 0.4;
+    const padF = ctx.createBiquadFilter(); padF.type = 'lowpass'; padF.frequency.value = Math.max(320, 780 + (idx % 3) * 90 + bright); padF.Q.value = 0.4;
     const padG = ctx.createGain();
     const padLevel = 0.032;
     padG.gain.setValueAtTime(0.0001, t0);
@@ -249,7 +256,7 @@
     padG.gain.exponentialRampToValueAtTime(0.0001, t0 + 10.6);
     padF.connect(padG); this._route(padG, 0.85, 0.65);
     chord.pad.forEach((m, i) => {
-      const f = midi(m);
+      const f = midi(m + tr);
       for (let d = 0; d < 2; d++) {
         const o = ctx.createOscillator();
         o.type = d === 0 ? 'triangle' : 'sawtooth';
@@ -262,7 +269,7 @@
       }
     });
     // Мягкий бас.
-    const bo = ctx.createOscillator(); bo.type = 'sine'; bo.frequency.value = midi(chord.bass);
+    const bo = ctx.createOscillator(); bo.type = 'sine'; bo.frequency.value = midi(chord.bass + tr);
     const bg = ctx.createGain();
     bg.gain.setValueAtTime(0.0001, t0); bg.gain.linearRampToValueAtTime(0.085, t0 + 0.7);
     bg.gain.setValueAtTime(0.085, t0 + 4.5); bg.gain.exponentialRampToValueAtTime(0.0001, t0 + 7.6);
@@ -273,9 +280,9 @@
       if (m == null) return;
       const when = t0 + MEL_TIMES[i] + rnd(-0.025, 0.025);
       const vel = (i === 0 || i === 4 ? 0.20 : 0.15) * rnd(0.9, 1.12);
-      this._piano(m, when, vel, rnd(-0.25, 0.25), 3.4 + (i === 0 ? 1.1 : 0));
-      if (i === 2 && (idx % 2 === 0)) this._piano(m + 12, when + 0.22, vel * 0.35, rnd(-0.4, 0.4), 3.0);
-      if (i === 6 && (idx % 3 === 1)) this._piano(m + 12, when + 0.35, vel * 0.3, rnd(-0.4, 0.4), 3.0);
+      this._piano(m + tr, when, vel, rnd(-0.25, 0.25), 3.4 + (i === 0 ? 1.1 : 0));
+      if (i === 2 && (idx % 2 === 0)) this._piano(m + tr + 12, when + 0.22, vel * 0.35, rnd(-0.4, 0.4), 3.0);
+      if (i === 6 && (idx % 3 === 1)) this._piano(m + tr + 12, when + 0.35, vel * 0.3, rnd(-0.4, 0.4), 3.0);
     });
   };
 
@@ -350,9 +357,14 @@
     if (this.onTrack) this.onTrack({ title: 'Золотой ветер — встроенная тема', external: false });
   };
 
+  // Клавиша M / кнопки в настройках: следующий внешний трек, а без плейлиста — смена настроения встроенной темы.
   AudioEngine.prototype.nextTrack = function (dir) {
-    if (!this.externalTracks.length) return;
-    this.playExternal(this.externalIdx + (dir || 1));
+    const d = dir || 1;
+    if (this.externalTracks.length) { this.playExternal(this.externalIdx + d); return; }
+    this.mood = ((this.mood + d) % MOODS.length + MOODS.length) % MOODS.length;
+    this.chordIdx = 0;
+    if (this.ctx) this.genNext = this.ctx.currentTime + 0.05;
+    if (this.onTrack) this.onTrack({ title: 'Золотой ветер — ' + MOODS[this.mood].name, external: false });
   };
 
   W.AudioEngine = AudioEngine;

@@ -44,36 +44,37 @@
         ribbon(p, 0.017, t, tip, 0.0025, t + 0.16, 1, s, 0.85);
       }
 
-      // Колос: компактный и симметричный — стержень, два ровных ряда по 6 зёрен и 4 острые ости веером.
+      // Колос как в самой первой версии: стержень, 5 пышных зёрен в два ряда и 4 длинные ости.
       const p0 = P(1.0);
-      const dir = norm([(rnd() - 0.5) * 0.10, 1.0, (rnd() - 0.5) * 0.10]);
-      const EL = 0.17 + rnd() * 0.04;
+      const dir = norm([(rnd() - 0.5) * 0.16, 1.0, (rnd() - 0.5) * 0.16]);
+      const EL = 0.21 + rnd() * 0.06;
       const pTop = add(p0, mul(dir, EL));
-      ribbon(p0, 0.0046, 1.0, pTop, 0.0028, 1.24, 2, s, 0.2);
+      ribbon(p0, 0.0048, 1.0, pTop, 0.0030, 1.24, 2, s, 0.2);
       const latA = rnd() * 6.283;
-      const lat = [Math.cos(latA), 0, Math.sin(latA)];
-      for (let k = 0; k < 6; k++) {
-        const f = 0.07 + k * 0.166;
-        const bulge = Math.sin(Math.min(1, f * 1.08) * Math.PI * 0.9 + 0.16);
+      for (let k = 0; k < 5; k++) {
+        const f = 0.10 + k * 0.19;
         const c = add(p0, mul(dir, EL * f));
-        for (let side = -1; side <= 1; side += 2) {
-          const c2 = add(c, mul(lat, side * 0.006 * bulge));
-          const gd = norm(add(mul(dir, 0.86), mul(lat, side * 0.50)));
-          const GL = 0.058 + 0.010 * bulge;
-          const A = add(c2, mul(gd, -GL * 0.42));
-          const B = add(c2, mul(gd, GL * 0.74));
-          const tA = 1.03 + f * 0.13;
-          // Зерно — одна сужающаяся лента (2 треугольника вместо 4): на глаз не отличить, а полигонов вдвое меньше.
-          ribbon(A, 0.0108, tA, B, 0.0048, tA + 0.10, 2, s, 0.30);
-        }
+        const side = (k % 2 === 0) ? 1 : -1;
+        const la = latA + k * 2.3 + (rnd() - 0.5) * 0.7;
+        const lat = [Math.cos(la) * side, 0, Math.sin(la) * side];
+        const gd = norm(add(mul(dir, 0.62), mul(lat, 0.78)));
+        const GL = 0.078 + rnd() * 0.024;
+        const A = add(c, mul(gd, -GL * 0.45));
+        const M = add(c, mul(gd, GL * 0.12));
+        const B = add(c, mul(gd, GL * 0.72));
+        const tA = 1.03 + f * 0.13;
+        ribbon(A, 0.0032, tA, M, 0.0155, tA + 0.055, 2, s, 0.28);
+        ribbon(M, 0.0155, tA + 0.055, B, 0.0030, tA + 0.11, 2, s, 0.32);
       }
       for (let a = 0; a < 4; a++) {
-        const f = 0.60 + 0.13 * (a >> 1);
+        const f = 0.58 + 0.13 * a;
         const side = (a % 2 === 0) ? 1 : -1;
-        const A = add(add(p0, mul(dir, EL * f)), mul(lat, side * 0.011));
-        const ad = norm(add(mul(dir, 0.95), mul(lat, side * (0.20 + 0.06 * (a >> 1)))));
-        const B = add(A, mul(ad, 0.085 + 0.025 * (a >> 1)));
-        ribbon(A, 0.0024, 1.2, B, 0.0009, 1.3, 3, s, 0.6);
+        const la = latA + a * 1.7 + 0.4;
+        const lat = [Math.cos(la) * side, 0, Math.sin(la) * side];
+        const A = add(add(p0, mul(dir, EL * f)), mul(lat, 0.012));
+        const ad = norm(add(mul(dir, 0.9), mul(lat, 0.32 + rnd() * 0.14)));
+        const B = add(A, mul(ad, 0.11 + rnd() * 0.07));
+        ribbon(A, 0.0028, 1.2, B, 0.0010, 1.3, 3, s, 0.6);
       }
     }
     return { verts: new Float32Array(verts), idx: new Uint32Array(idx), tris: idx.length / 3, indexCount: idx.length };
@@ -138,44 +139,30 @@
         x.beginPath(); x.moveTo(p[0], p[1]); x.quadraticCurveTo(cx, cy, tipX, tipY); x.stroke();
       }
 
-      // Колос: компактная ось, два ровных симметричных ряда зёрен и короткие ости веером.
+      // Колос как в самой первой версии: цепочка зёрен «зигзагом» и длинные ости.
       const d = D(1), dl = Math.hypot(d[0], d[1]) || 1;
-      let dx = d[0] / dl * 0.34, dy = d[1] / dl * 0.34 - 0.72; const dn = Math.hypot(dx, dy) || 1; dx /= dn; dy /= dn;
-      const px = -dy, py = dx;
-      const earLen = S * (far ? 0.165 : 0.145) * (0.96 + 0.10 * rnd());
-      const tipX = topX + dx * earLen, tipY = topY + dy * earLen;
-      const ag = x.createLinearGradient(topX, topY, tipX, tipY);
-      ag.addColorStop(0, '#8a5e1e'); ag.addColorStop(1, '#d8ad55');
-      x.strokeStyle = ag; x.lineWidth = far ? Math.max(1.5, S * 0.012) : Math.max(1.2, S * 0.005);
-      x.beginPath(); x.moveTo(topX, topY); x.lineTo(tipX, tipY); x.stroke();
-
-      const grains = 6;
-      for (let row = 0; row < 2; row++) {
-        const sgn = row === 0 ? 1 : -1;
-        for (let k = 0; k < grains; k++) {
-          const f = 0.06 + (k / (grains - 1)) * 0.86;
-          const bulge = Math.sin(Math.min(1, f * 1.08) * Math.PI * 0.9 + 0.16);
-          const off = sgn * bulge * S * (far ? 0.022 : 0.015);
-          const cx = topX + dx * earLen * f + px * off;
-          const cy = topY + dy * earLen * f + py * off;
-          const gw = S * (far ? 0.032 : 0.019) * (0.95 + 0.10 * rnd());
-          const gl = S * (far ? 0.050 : 0.031) * (0.95 + 0.10 * rnd());
-          const ang = Math.atan2(dy, dx) + sgn * 0.26 + (rnd() - 0.5) * 0.08;
-          x.save(); x.translate(cx, cy); x.rotate(ang);
-          const gg = x.createLinearGradient(-gl * 0.5, 0, gl * 0.5, 0);
-          gg.addColorStop(0, '#7c4e10'); gg.addColorStop(0.5, '#bb892e'); gg.addColorStop(1, '#e3b658');
-          x.fillStyle = gg; x.beginPath(); x.ellipse(0, 0, gl * 0.5, gw * 0.5, 0, 0, Math.PI * 2); x.fill();
-          x.strokeStyle = 'rgba(82, 52, 12, 0.5)'; x.lineWidth = Math.max(0.8, S * 0.0022); x.stroke();
-          x.restore();
-        }
+      let dx = d[0] / dl * 0.45, dy = d[1] / dl * 0.45 - 0.62; const dn = Math.hypot(dx, dy) || 1; dx /= dn; dy /= dn;
+      const earLen = S * (far ? 0.205 : 0.17) * (0.9 + 0.25 * rnd());
+      const px = -dy, py = dx, grains = far ? 8 : 9;
+      for (let k = 0; k < grains; k++) {
+        const f = k / (grains - 1);
+        const cx = topX + dx * earLen * f + px * Math.sin(f * Math.PI) * (rnd() - 0.5) * S * 0.008;
+        const cy = topY + dy * earLen * f + py * Math.sin(f * Math.PI) * (rnd() - 0.5) * S * 0.008;
+        const gw = S * (far ? 0.040 : 0.0175) * (0.75 + 0.4 * Math.sin(f * Math.PI));
+        const gl = S * (far ? 0.072 : 0.032) * (0.8 + 0.3 * rnd());
+        const ang = Math.atan2(dy, dx) + (k % 2 ? 1 : -1) * 0.55;
+        x.save(); x.translate(cx, cy); x.rotate(ang);
+        const gg = x.createLinearGradient(-gl / 2, 0, gl / 2, 0);
+        gg.addColorStop(0, '#80500f'); gg.addColorStop(0.5, '#bd8b30'); gg.addColorStop(1, '#e3b658');
+        x.fillStyle = gg; x.beginPath(); x.ellipse(0, 0, gl * 0.5, gw * 0.5, 0, 0, Math.PI * 2); x.fill();
+        x.strokeStyle = 'rgba(86,54,12,0.55)'; x.lineWidth = Math.max(1, S * 0.0022); x.stroke();
+        x.restore();
       }
-      x.strokeStyle = 'rgba(212, 172, 88, 0.82)'; x.lineWidth = far ? Math.max(1.4, S * 0.008) : Math.max(1, S * 0.0032);
-      const awns = far ? 5 : 7;
+      x.strokeStyle = 'rgba(208,168,86,0.8)'; x.lineWidth = far ? Math.max(1.4, S * 0.008) : Math.max(1, S * 0.003);
+      const awns = far ? 7 : 10;
       for (let a = 0; a < awns; a++) {
-        const f = 0.40 + 0.58 * (a / (awns - 1)), bx = topX + dx * earLen * f, by = topY + dy * earLen * f;
-        const side = (a % 2 === 0) ? 1 : -1;
-        const spread = side * S * (0.008 + 0.05 * (a / (awns - 1)));
-        const alen = S * (0.075 + 0.06 * (a / (awns - 1)));
+        const f = 0.35 + 0.65 * rnd(), bx = topX + dx * earLen * f, by = topY + dy * earLen * f;
+        const spread = (rnd() - 0.5) * S * 0.13, alen = S * (0.09 + 0.10 * rnd());
         x.beginPath(); x.moveTo(bx, by); x.lineTo(bx + dx * alen + px * spread, by + dy * alen + py * spread); x.stroke();
       }
     }
@@ -435,7 +422,7 @@
     gl.disable(gl.DEPTH_TEST); gl.depthMask(false); gl.disable(gl.BLEND);
     const p = this.prog.trample; gl.useProgram(p.p); const u = p.set;
     gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, T.tex[prev]);
-    u.tex('uPrev', 0); u.f('uDecay', Math.pow(0.9975, Math.min(dt, 0.1) * 60)); u.f('uTileSize', tileSize); u.i('uStampCount', Math.min(8, count));
+    u.tex('uPrev', 0); u.f('uDecay', Math.pow(0.9988, Math.min(dt, 0.1) * 60)); u.f('uTileSize', tileSize); u.i('uStampCount', Math.min(8, count));
     const arr = new Float32Array(32);
     for (let i = 0; i < Math.min(8, count); i++) { const s = stamps[i]; arr[i * 4] = s[0]; arr[i * 4 + 1] = s[1]; arr[i * 4 + 2] = s[2]; arr[i * 4 + 3] = s[3]; }
     if (p.u.uStamps) gl.uniform4fv(p.u.uStamps, arr);

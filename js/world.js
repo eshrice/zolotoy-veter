@@ -158,7 +158,10 @@
     const th = quality.thresholds || [16, 44, 108, 235];
     const nodes = [];
     const ROOT = 2048;
-    const rx = Math.floor(camX / ROOT) * ROOT, rz = Math.floor(camZ / ROOT) * ROOT;
+    // Корневые квадраты 2048 м берём по всей области видимости вокруг камеры (обычно 1, у границы ячеек — 2–4),
+    // иначе у границы ячейки поле обрывалось бы впереди или при уходе в отрицательные координаты пропадало целиком.
+    const ix0 = Math.floor((camX - maxDist) / ROOT), ix1 = Math.floor((camX + maxDist) / ROOT);
+    const iz0 = Math.floor((camZ - maxDist) / ROOT), iz1 = Math.floor((camZ + maxDist) / ROOT);
     const density = LOD_DENSITY.map((d) => d * densMul * densMul);
     let tested = 0;
 
@@ -189,7 +192,7 @@
         visit(cx - q, cz + q, h); visit(cx + q, cz + q, h);
       }
     }
-    visit(rx, rz, ROOT);
+    for (let ix = ix0; ix <= ix1; ix++) for (let iz = iz0; iz <= iz1; iz++) visit(ix * ROOT + ROOT * 0.5, iz * ROOT + ROOT * 0.5, ROOT);
     nodes.sort((a, b) => a.dist - b.dist);
     const byLod = [0, 0, 0, 0, 0];
     let instances = 0;

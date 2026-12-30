@@ -630,7 +630,7 @@ void main(){
   float box = 32.0;
   vec2 rel = mod(rnd * box - uCam.xz, box) - box * 0.5;
   float wstr = (0.25 + uWind.z * 0.55) * uWind.w;
-  vec2 wdir = uWind.xy * wstr + (rnd2 - 0.5) * 0.95;
+  vec2 wdir = uWind.xy * wstr; // все капли наклонены в одну сторону — по ветру
   float dropH = 12.5 + rnd2.x * 3.0;
   vec3 topPos = vec3(uCam.x + rel.x, uCam.y + dropH, uCam.z + rel.y);
   vec3 pos0 = topPos - vec3(wdir.x, 1.0, wdir.y) * (fall * rangeY);
@@ -684,14 +684,15 @@ void main(){
   float f = fract(tt);
   float on = step(hash11(fi * 4.3 + cyc * 6.1 + 0.8), clamp(uRain * 1.15, 0.0, 1.0));
   vec2 rnd = hash22(vec2(fi * 1.9 + cyc * 11.7, fi * 0.37 + cyc * 4.9));
-  float box = 15.0;
+  float box = 12.0;
   vec2 rel = mod(rnd * box - uCam.xz, box) - box * 0.5;
   vec2 wp = uCam.xz + rel;
-  float h = terrainHeight(wp) + 1.05 + (rnd.x - 0.5) * 0.15;
+  // Брызги лежат на самой земле: глубина сцены прячет их за пшеницей, видны только на примятой тропе и в просветах.
+  float h = terrainHeight(wp) + 0.04;
   float dist = length(vec3(rel.x, uCam.y - h, rel.y));
   float size = 0.07 + 0.08 * hash11(fi * 3.3 + cyc * 1.7);
   vec3 p = vec3(wp.x + aCorner.x * size, h, wp.y + aCorner.y * size);
-  float fade = on * (1.0 - smoothstep(6.5, 10.0, dist)) * smoothstep(0.6, 1.5, dist);
+  float fade = on * (1.0 - smoothstep(4.5, 7.5, dist)) * smoothstep(0.9, 1.8, dist);
   p = mix(uCam + vec3(0.0, -80.0, 0.0), p, step(0.001, fade));
   gl_Position = uVP * vec4(p, 1.0);
   vUV = aCorner;
