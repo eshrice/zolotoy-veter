@@ -687,7 +687,7 @@ void main(){
   float box = 15.0;
   vec2 rel = mod(rnd * box - uCam.xz, box) - box * 0.5;
   vec2 wp = uCam.xz + rel;
-  float h = terrainHeight(wp) + 1.24 + (rnd.x - 0.5) * 0.18;
+  float h = terrainHeight(wp) + 1.05 + (rnd.x - 0.5) * 0.15;
   float dist = length(vec3(rel.x, uCam.y - h, rel.y));
   float size = 0.07 + 0.08 * hash11(fi * 3.3 + cyc * 1.7);
   vec3 p = vec3(wp.x + aCorner.x * size, h, wp.y + aCorner.y * size);

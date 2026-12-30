@@ -29,11 +29,11 @@
     for (let s = 0; s < 4; s++) {
       const ang = s * 1.571 + (rnd() - 0.5) * 0.9, rad = 0.05 + rnd() * 0.24;
       const bx = Math.cos(ang) * rad, bz = Math.sin(ang) * rad;
-      const H = 1.30 + rnd() * 0.16;
+      const H = 1.10 + rnd() * 0.14;
       const cx = (rnd() - 0.5) * 0.24, cz = (rnd() - 0.5) * 0.24;
       const P = (t) => [bx + cx * t * t, H * (t - 0.035 * t * t * t), bz + cz * t * t];
-      const ts = [0, 0.35, 0.68, 1.0], ws = [0.0068, 0.0060, 0.0050, 0.0036];
-      for (let k = 0; k < 3; k++) ribbon(P(ts[k]), ws[k], ts[k] * 0.92, P(ts[k + 1]), ws[k + 1], ts[k + 1] * 0.92, 0, s, 0.12);
+      const ts = [0, 0.52, 1.0], ws = [0.0068, 0.0056, 0.0036];
+      for (let k = 0; k < 2; k++) ribbon(P(ts[k]), ws[k], ts[k] * 0.92, P(ts[k + 1]), ws[k + 1], ts[k + 1] * 0.92, 0, s, 0.12);
 
       // Нижний лист и флаговый лист у самого колоса.
       for (let l = 0; l < 2; l++) {
@@ -44,37 +44,36 @@
         ribbon(p, 0.017, t, tip, 0.0025, t + 0.16, 1, s, 0.85);
       }
 
-      // Колос: стержень, 5 пышных зёрен в два ряда и 4 длинные ости.
+      // Колос: компактный и симметричный — стержень, два ровных ряда по 6 зёрен и 4 острые ости веером.
       const p0 = P(1.0);
-      const dir = norm([(rnd() - 0.5) * 0.16, 1.0, (rnd() - 0.5) * 0.16]);
-      const EL = 0.21 + rnd() * 0.06;
+      const dir = norm([(rnd() - 0.5) * 0.10, 1.0, (rnd() - 0.5) * 0.10]);
+      const EL = 0.17 + rnd() * 0.04;
       const pTop = add(p0, mul(dir, EL));
-      ribbon(p0, 0.0048, 1.0, pTop, 0.0030, 1.24, 2, s, 0.2);
+      ribbon(p0, 0.0046, 1.0, pTop, 0.0028, 1.24, 2, s, 0.2);
       const latA = rnd() * 6.283;
-      for (let k = 0; k < 5; k++) {
-        const f = 0.10 + k * 0.19;
+      const lat = [Math.cos(latA), 0, Math.sin(latA)];
+      for (let k = 0; k < 6; k++) {
+        const f = 0.07 + k * 0.166;
+        const bulge = Math.sin(Math.min(1, f * 1.08) * Math.PI * 0.9 + 0.16);
         const c = add(p0, mul(dir, EL * f));
-        const side = (k % 2 === 0) ? 1 : -1;
-        const la = latA + k * 2.3 + (rnd() - 0.5) * 0.7;
-        const lat = [Math.cos(la) * side, 0, Math.sin(la) * side];
-        const gd = norm(add(mul(dir, 0.62), mul(lat, 0.78)));
-        const GL = 0.078 + rnd() * 0.024;
-        const A = add(c, mul(gd, -GL * 0.45));
-        const M = add(c, mul(gd, GL * 0.12));
-        const B = add(c, mul(gd, GL * 0.72));
-        const tA = 1.03 + f * 0.13;
-        ribbon(A, 0.0032, tA, M, 0.0155, tA + 0.055, 2, s, 0.28);
-        ribbon(M, 0.0155, tA + 0.055, B, 0.0030, tA + 0.11, 2, s, 0.32);
+        for (let side = -1; side <= 1; side += 2) {
+          const c2 = add(c, mul(lat, side * 0.006 * bulge));
+          const gd = norm(add(mul(dir, 0.86), mul(lat, side * 0.50)));
+          const GL = 0.058 + 0.010 * bulge;
+          const A = add(c2, mul(gd, -GL * 0.42));
+          const B = add(c2, mul(gd, GL * 0.74));
+          const tA = 1.03 + f * 0.13;
+          // Зерно — одна сужающаяся лента (2 треугольника вместо 4): на глаз не отличить, а полигонов вдвое меньше.
+          ribbon(A, 0.0108, tA, B, 0.0048, tA + 0.10, 2, s, 0.30);
+        }
       }
       for (let a = 0; a < 4; a++) {
-        const f = 0.58 + 0.13 * a;
+        const f = 0.60 + 0.13 * (a >> 1);
         const side = (a % 2 === 0) ? 1 : -1;
-        const la = latA + a * 1.7 + 0.4;
-        const lat = [Math.cos(la) * side, 0, Math.sin(la) * side];
-        const A = add(add(p0, mul(dir, EL * f)), mul(lat, 0.012));
-        const ad = norm(add(mul(dir, 0.9), mul(lat, 0.32 + rnd() * 0.14)));
-        const B = add(A, mul(ad, 0.11 + rnd() * 0.07));
-        ribbon(A, 0.0028, 1.2, B, 0.0010, 1.3, 3, s, 0.6);
+        const A = add(add(p0, mul(dir, EL * f)), mul(lat, side * 0.011));
+        const ad = norm(add(mul(dir, 0.95), mul(lat, side * (0.20 + 0.06 * (a >> 1)))));
+        const B = add(A, mul(ad, 0.085 + 0.025 * (a >> 1)));
+        ribbon(A, 0.0024, 1.2, B, 0.0009, 1.3, 3, s, 0.6);
       }
     }
     return { verts: new Float32Array(verts), idx: new Uint32Array(idx), tris: idx.length / 3, indexCount: idx.length };
@@ -83,7 +82,7 @@
   function buildCards(lod) {
     const planes = lod === 1 ? [0, Math.PI / 3, 2 * Math.PI / 3] : lod === 2 ? [0, Math.PI / 2] : [0];
     const w = lod === 1 ? 1.02 : 1.0;
-    const h = lod === 4 ? 1.80 : 1.72;
+    const h = lod === 4 ? 1.53 : 1.46;
     const verts = [], idx = [];
     for (const a of planes) {
       const tx = Math.cos(a), tz = Math.sin(a), base = verts.length / 5;
@@ -116,7 +115,7 @@
     const stemW = far ? S * 0.030 : S * 0.0115;
     for (let s = 0; s < stems; s++) {
       const baseX = S * (0.14 + 0.72 * rnd()), baseY = S * (0.994 + 0.005 * rnd());
-      const topX = S * (0.12 + 0.76 * rnd()), topY = S * (0.22 + 0.09 * rnd());
+      const topX = S * (0.12 + 0.76 * rnd()), topY = S * (0.25 + 0.08 * rnd());
       const ctrlX = (baseX + topX) * 0.5 + (rnd() - 0.5) * S * 0.16, ctrlY = S * (0.52 + 0.12 * rnd());
       const P = (t) => { const u = 1 - t; return [u * u * baseX + 2 * u * t * ctrlX + t * t * topX, u * u * baseY + 2 * u * t * ctrlY + t * t * topY]; };
       const D = (t) => [2 * (1 - t) * (ctrlX - baseX) + 2 * t * (topX - ctrlX), 2 * (1 - t) * (ctrlY - baseY) + 2 * t * (topY - ctrlY)];
@@ -139,11 +138,11 @@
         x.beginPath(); x.moveTo(p[0], p[1]); x.quadraticCurveTo(cx, cy, tipX, tipY); x.stroke();
       }
 
-      // Колос: ось, два ряда зерен и длинные ости.
+      // Колос: компактная ось, два ровных симметричных ряда зёрен и короткие ости веером.
       const d = D(1), dl = Math.hypot(d[0], d[1]) || 1;
-      let dx = d[0] / dl * 0.42, dy = d[1] / dl * 0.42 - 0.66; const dn = Math.hypot(dx, dy) || 1; dx /= dn; dy /= dn;
+      let dx = d[0] / dl * 0.34, dy = d[1] / dl * 0.34 - 0.72; const dn = Math.hypot(dx, dy) || 1; dx /= dn; dy /= dn;
       const px = -dy, py = dx;
-      const earLen = S * (far ? 0.20 : 0.175) * (0.92 + 0.22 * rnd());
+      const earLen = S * (far ? 0.165 : 0.145) * (0.96 + 0.10 * rnd());
       const tipX = topX + dx * earLen, tipY = topY + dy * earLen;
       const ag = x.createLinearGradient(topX, topY, tipX, tipY);
       ag.addColorStop(0, '#8a5e1e'); ag.addColorStop(1, '#d8ad55');
@@ -155,13 +154,13 @@
         const sgn = row === 0 ? 1 : -1;
         for (let k = 0; k < grains; k++) {
           const f = 0.06 + (k / (grains - 1)) * 0.86;
-          const bulge = Math.sin(Math.min(1, f * 1.12) * Math.PI * 0.92 + 0.18);
-          const off = sgn * bulge * S * (far ? 0.030 : 0.022) * (0.82 + 0.22 * rnd());
+          const bulge = Math.sin(Math.min(1, f * 1.08) * Math.PI * 0.9 + 0.16);
+          const off = sgn * bulge * S * (far ? 0.022 : 0.015);
           const cx = topX + dx * earLen * f + px * off;
           const cy = topY + dy * earLen * f + py * off;
-          const gw = S * (far ? 0.036 : 0.022) * (0.8 + 0.3 * rnd());
-          const gl = S * (far ? 0.058 : 0.036) * (0.85 + 0.3 * rnd());
-          const ang = Math.atan2(dy, dx) + sgn * 0.34 + (rnd() - 0.5) * 0.2;
+          const gw = S * (far ? 0.032 : 0.019) * (0.95 + 0.10 * rnd());
+          const gl = S * (far ? 0.050 : 0.031) * (0.95 + 0.10 * rnd());
+          const ang = Math.atan2(dy, dx) + sgn * 0.26 + (rnd() - 0.5) * 0.08;
           x.save(); x.translate(cx, cy); x.rotate(ang);
           const gg = x.createLinearGradient(-gl * 0.5, 0, gl * 0.5, 0);
           gg.addColorStop(0, '#7c4e10'); gg.addColorStop(0.5, '#bb892e'); gg.addColorStop(1, '#e3b658');
@@ -171,10 +170,12 @@
         }
       }
       x.strokeStyle = 'rgba(212, 172, 88, 0.82)'; x.lineWidth = far ? Math.max(1.4, S * 0.008) : Math.max(1, S * 0.0032);
-      const awns = far ? 7 : 11;
+      const awns = far ? 5 : 7;
       for (let a = 0; a < awns; a++) {
-        const f = 0.30 + 0.68 * rnd(), bx = topX + dx * earLen * f, by = topY + dy * earLen * f;
-        const spread = (rnd() - 0.5) * S * 0.16, alen = S * (0.09 + 0.10 * rnd());
+        const f = 0.40 + 0.58 * (a / (awns - 1)), bx = topX + dx * earLen * f, by = topY + dy * earLen * f;
+        const side = (a % 2 === 0) ? 1 : -1;
+        const spread = side * S * (0.008 + 0.05 * (a / (awns - 1)));
+        const alen = S * (0.075 + 0.06 * (a / (awns - 1)));
         x.beginPath(); x.moveTo(bx, by); x.lineTo(bx + dx * alen + px * spread, by + dy * alen + py * spread); x.stroke();
       }
     }
@@ -288,7 +289,7 @@
     this.vao.full = this._vao([{ loc: 0, size: 2, stride: 8, offset: 0 }], fsVerts, null);
     this.vao.rain = this._vao([{ loc: 0, size: 2, stride: 8, offset: 0 }], new Float32Array([-1, 0, 1, 0, -1, 1, 1, 1]), null);
 
-    const tg = buildTerrainGrid(192);
+    const tg = buildTerrainGrid(128);
     this.vao.terrain = this._vao([{ loc: 0, size: 2, stride: 8, offset: 0 }], tg.verts, tg.idx);
     this.terrainIndexCount = tg.indexCount;
 
