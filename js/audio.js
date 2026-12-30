@@ -58,6 +58,7 @@
       const d = this.noiseBuf.getChannelData(ch);
       for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
     }
+    this._makeCrunchBufs();
 
     this._initAmbience();
     this._initMusic();
@@ -175,16 +176,61 @@
     src.stop(t + o.dur + 0.08);
   };
 
+  // Сухой хруст стерни (как в референсной записи шагов): плотная россыпь коротких шумовых «крупинок»,
+  // густеющих в начале шага и затухающих за ~0.25 с. Три варианта, чтобы шаги не повторялись.
+  AudioEngine.prototype._makeCrunchBufs = function () {
+    const ctx = this.ctx, rate = ctx.sampleRate, len = Math.floor(rate * 0.30);
+    this.crunchBufs = [];
+    for (let v = 0; v < 3; v++) {
+      const buf = ctx.createBuffer(1, len, rate), d = buf.getChannelData(0);
+      const grains = 110 + Math.floor(Math.random() * 50);
+      for (let g = 0; g < grains; g++) {
+        const t0 = Math.pow(Math.random(), 1.5) * 0.24;
+        const dur = 0.0015 + Math.random() * 0.006;
+        const amp = (0.35 + Math.random() * 0.65) * Math.exp(-t0 * 7.5);
+        const s0 = Math.floor(t0 * rate), n = Math.max(2, Math.floor(dur * rate));
+        for (let i = 0; i < n && s0 + i < len; i++) d[s0 + i] += (Math.random() * 2 - 1) * amp * Math.sin(Math.PI * i / n);
+      }
+      let pk = 0;
+      for (let i = 0; i < len; i++) pk = Math.max(pk, Math.abs(d[i]));
+      if (pk > 0) for (let i = 0; i < len; i++) d[i] /= pk;
+      this.crunchBufs.push(buf);
+    }
+  };
+
+  AudioEngine.prototype._crunch = function (o) {
+    const ctx = this.ctx, t = (o.when || ctx.currentTime) + (o.delay || 0);
+    const src = ctx.createBufferSource();
+    src.buffer = this.crunchBufs[Math.floor(Math.random() * this.crunchBufs.length)];
+    src.playbackRate.value = o.rate || 1;
+    const f = ctx.createBiquadFilter(); f.type = o.type || 'bandpass'; f.frequency.value = o.freq; f.Q.value = o.q == null ? 0.8 : o.q;
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(Math.max(0.0002, o.gain), t);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + (o.dur || 0.28));
+    let last = f;
+    if (o.highpass) { const hp = ctx.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = o.highpass; f.connect(hp); last = hp; }
+    last.connect(g);
+    let out = g;
+    if (ctx.createStereoPanner) { const pan = ctx.createStereoPanner(); pan.pan.value = o.pan || 0; g.connect(pan); out = pan; }
+    out.connect(o.dest || this.sfxBus);
+    src.connect(f);
+    src.start(t, 0);
+    src.stop(t + (o.dur || 0.28) + 0.05);
+  };
+
   AudioEngine.prototype.footstep = function (opts) {
     if (!this.ctx || this.ctx.state !== 'running') return;
     const o = opts || {}, speed = clamp(o.speed == null ? 0.5 : o.speed, 0, 1), wet = clamp(o.wet || 0, 0, 1);
     const vol = (o.vol == null ? 1 : o.vol) * (0.82 + speed * 0.25), side = o.side || 0;
     const pan = side * 0.16;
-    // Мягкий удар подошвы о землю.
-    this._burst({ type: 'lowpass', freq: 105 + speed * 45, q: 0.6, gain: 0.30 * vol, dur: 0.13, attack: 0.006, pan: pan * 0.5 });
-    // Шелест сухих стеблей.
-    this._burst({ type: 'bandpass', freq: rnd(2600, 4100) - wet * 900, q: 0.65, gain: 0.20 * vol * (1 - wet * 0.35), dur: rnd(0.18, 0.27), attack: 0.012, highpass: 700 - wet * 250, pan });
-    this._burst({ type: 'bandpass', freq: rnd(4600, 6200) - wet * 1500, q: 0.9, gain: 0.10 * vol * (1 - wet * 0.4), dur: rnd(0.11, 0.18), attack: 0.015, delay: rnd(0.025, 0.055), pan: -pan });
+    // Мягкий низкий удар подошвы — в референсе он тихий, главное — хруст.
+    this._burst({ type: 'lowpass', freq: 110 + speed * 30, q: 0.6, gain: 0.14 * vol, dur: 0.11, attack: 0.005, pan: pan * 0.5 });
+    // Основной сухой хруст: середина ~500–1000 Гц.
+    this._crunch({ freq: rnd(520, 900) - wet * 120, q: 0.75, gain: 0.50 * vol * (1 - wet * 0.25), dur: rnd(0.20, 0.28), rate: rnd(0.9, 1.12), pan });
+    // Вторая «порция» хруста чуть позже и с другой стороны — как от двух половин подошвы.
+    this._crunch({ freq: rnd(700, 1250) - wet * 200, q: 0.9, gain: 0.30 * vol * (1 - wet * 0.3), dur: rnd(0.16, 0.24), rate: rnd(1.0, 1.25), delay: rnd(0.035, 0.075), pan: -pan });
+    // Сухие высокие щелчки ломающихся стеблей.
+    this._crunch({ freq: rnd(3200, 4800), q: 0.6, gain: 0.22 * vol * (1 - wet * 0.45), dur: rnd(0.12, 0.19), rate: rnd(1.0, 1.35), delay: rnd(0.01, 0.04), pan: pan * 0.7 });
     if (wet > 0.05) this._burst({ type: 'lowpass', freq: 520, q: 0.7, gain: 0.14 * vol * wet, dur: 0.16, attack: 0.01, delay: 0.015, pan });
   };
 

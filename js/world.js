@@ -26,14 +26,14 @@
   const AUTO_WEATHER = ['clear', 'windy', 'clear', 'rain', 'windy', 'storm', 'rain', 'windy'];
 
   const QUALITY = {
-    low: { id: 'low', name: 'Низкое', renderScale: 0.72, dprCap: 1.0, densityMul: 0.62, maxDist: 430, shadows: false, shadowSize: 1024, bloom: true, fxaa: true, rainCount: 2600, thresholds: [9, 27, 72, 170] },
-    medium: { id: 'medium', name: 'Среднее', renderScale: 0.88, dprCap: 1.25, densityMul: 0.82, maxDist: 560, shadows: true, shadowSize: 1024, bloom: true, fxaa: true, rainCount: 4000, thresholds: [10, 30, 80, 190] },
-    high: { id: 'high', name: 'Высокое', renderScale: 1.0, dprCap: 1.5, densityMul: 1.0, maxDist: 680, shadows: true, shadowSize: 1536, bloom: true, fxaa: true, rainCount: 5500, thresholds: [10.5, 34, 92, 212] },
-    ultra: { id: 'ultra', name: 'Ультра', renderScale: 1.12, dprCap: 1.75, densityMul: 1.2, maxDist: 780, shadows: true, shadowSize: 2048, bloom: true, fxaa: true, rainCount: 7200, thresholds: [12, 37, 100, 228] }
+    low: { id: 'low', name: 'Низкое', renderScale: 0.72, dprCap: 1.0, densityMul: 0.62, maxDist: 400, shadows: false, shadowSize: 1024, bloom: true, fxaa: true, rainCount: 2200, thresholds: [7, 22, 60, 150] },
+    medium: { id: 'medium', name: 'Среднее', renderScale: 0.88, dprCap: 1.0, densityMul: 0.82, maxDist: 520, shadows: true, shadowSize: 1024, bloom: true, fxaa: true, rainCount: 3600, thresholds: [8, 27, 72, 175] },
+    high: { id: 'high', name: 'Высокое', renderScale: 1.0, dprCap: 1.25, densityMul: 1.0, maxDist: 620, shadows: true, shadowSize: 1536, bloom: true, fxaa: true, rainCount: 5000, thresholds: [8.5, 30, 82, 195] },
+    ultra: { id: 'ultra', name: 'Ультра', renderScale: 1.12, dprCap: 1.5, densityMul: 1.2, maxDist: 740, shadows: true, shadowSize: 2048, bloom: true, fxaa: true, rainCount: 6500, thresholds: [9.5, 33, 90, 212] }
   };
   // Плотность кустов на м² для LOD 0..4: вблизи — 4 стебля с колосьями (LOD0), дальше — всё более
-  // редкие и простые карточки. Дальние LOD разрежены сильнее: на 200+ м отдельный куст всё равно меньше пикселя.
-  const LOD_DENSITY = [11.0, 10.5, 2.6, 0.8, 0.12];
+  // редкие и простые карточки (они шире, поэтому разрежение не даёт проплешин).
+  const LOD_DENSITY = [12.5, 11.5, 2.4, 0.68, 0.085];
 
   function newWeatherState(id) {
     const p = WEATHER[id] || WEATHER.clear;

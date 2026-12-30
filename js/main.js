@@ -37,8 +37,9 @@
     stepAccum: 0, stepSide: 1,
     time: 0, hintTimer: 0,
     flash: 0, nextLightning: 3.5, pulseT: 0, pulseV: 0,
+    fig: { state: 'hidden', timer: 60, t: 0, x: 0, z: 0, variant: 0, approach: 0 },
     sensitivity: clamp((saved.sensitivity == null ? 100 : saved.sensitivity) / 100, 0.4, 2.4),
-    fps: 60, frameMs: 16,
+    fps: 60, frameMs: 16, resScale: 1, loadScale: 1, adaptTimer: 3,
     nodes: null, nodeStats: null, renderStats: null, light: null,
     settingsOpen: false, debugOn: false, locked: false, lockPending: false,
     save() {
@@ -49,7 +50,16 @@
       } catch (e) { /* приватный режим — просто не сохраняем */ }
     }
   };
-  const quality = () => World.QUALITY[S.qualityId];
+  // Адаптивное качество: resScale снижает разрешение рендера, loadScale — дальность LOD-колец (меньше геометрии).
+  // При штатных 1.0/1.0 отдаём исходный пресет без копирования.
+  const quality = () => {
+    const q = World.QUALITY[S.qualityId];
+    if (S.resScale >= 0.999 && S.loadScale >= 0.999) return q;
+    return Object.assign({}, q, {
+      renderScale: q.renderScale * S.resScale,
+      thresholds: q.thresholds.map((t) => t * S.loadScale)
+    });
+  };
   const keys = Object.create(null);
   let debugTimer = 0;
 
@@ -124,6 +134,7 @@
   function setQuality(id) {
     if (!World.QUALITY[id]) return;
     S.qualityId = id;
+    S.resScale = 1; S.loadScale = 1; S.adaptTimer = 3;
     renderer.resize(global.innerWidth, global.innerHeight, global.devicePixelRatio || 1, quality());
     syncSeg(qualityRow, 'quality', id);
     S.save();
@@ -227,6 +238,7 @@
     audio.setMode('play');
     S.mode = 'playing';
     S.hintTimer = 0;
+    S.fig.state = 'hidden'; S.fig.timer = 60; S.fig.t = 0; S.fig.approach = 0;
     document.body.classList.add('playing');
     overlay.classList.add('leaving');
     setTimeout(() => {
@@ -316,6 +328,37 @@
     if (S.flash < 0.002) S.flash = 0;
   }
 
+  // Раз в минуту позади игрока вдали появляется тёмный силуэт человека (случайный из шести).
+  // Стоит и смотрит; как только игрок делает пару шагов в его сторону — сразу ныряет вниз в пшеницу.
+  function spawnFigure(distArg) {
+    const f = S.fig, a = S.yaw + Math.PI + (Math.random() - 0.5) * 1.0; // строго позади, с разбросом в стороны
+    const dist = distArg || (16 + Math.random() * 8);
+    const nf = (global.WHEAT_SILHOUETTES || []).length || 1;
+    f.x = S.x - Math.sin(a) * dist; f.z = S.z - Math.cos(a) * dist;
+    f.variant = Math.floor(Math.random() * nf);
+    f.state = 'standing'; f.approach = 0; f.t = 0;
+  }
+  function updateFigure(dt, active) {
+    const f = S.fig;
+    if (!active) return;
+    if (f.state === 'hidden') {
+      f.timer -= dt;
+      if (f.timer <= 0) { f.timer = 60; spawnFigure(); }
+    } else if (f.state === 'standing') {
+      const dx = f.x - S.x, dz = f.z - S.z, dl = Math.hypot(dx, dz) || 1;
+      const mvx = S.vx * dt, mvz = S.vz * dt, ml = Math.hypot(mvx, mvz);
+      if (ml > 1e-5) {
+        const toward = (dx * mvx + dz * mvz) / (dl * ml);
+        if (toward > 0.4) f.approach += ml; else f.approach = Math.max(0, f.approach - ml * 0.5);
+      }
+      // Прошёл в его сторону ~2 метра (или подошёл вплотную) — ныряет вниз.
+      if (f.approach >= 2.0 || dl < 4.5) { f.state = 'diving'; f.t = 0; }
+    } else if (f.state === 'diving') {
+      f.t += dt;
+      if (f.t >= 0.6) { f.state = 'hidden'; f.t = 0; }
+    }
+  }
+
   function frame(now) {
     requestAnimationFrame(frame);
     let dt = (now - lastNow) / 1000; lastNow = now;
@@ -324,6 +367,26 @@
     S.time += dt;
     S.frameMs += (dt * 1000 - S.frameMs) * 0.08;
     S.fps += (1 / dt - S.fps) * 0.08;
+
+    // Адаптивное качество: при просадке ниже ~48 FPS сначала снижаем разрешение (до 0.56), затем укорачиваем
+    // LOD-кольца (до 0.64) — меньше треугольников. При запасе FPS возвращаем всё обратно с гистерезисом.
+    S.adaptTimer -= dt;
+    if (S.adaptTimer <= 0 && S.time > 3) {
+      S.adaptTimer = 2.0;
+      if (S.fps < 48) {
+        if (S.resScale > 0.56) {
+          S.resScale = Math.max(0.56, S.resScale - 0.12);
+          renderer.resize(global.innerWidth, global.innerHeight, global.devicePixelRatio || 1, quality());
+        } else if (S.loadScale > 0.64) {
+          S.loadScale = Math.max(0.64, S.loadScale - 0.12);
+        }
+      } else if (S.fps > 58 && S.loadScale < 1) {
+        S.loadScale = Math.min(1, S.loadScale + 0.08);
+      } else if (S.fps > 57 && S.resScale < 1) {
+        S.resScale = Math.min(1, S.resScale + 0.06);
+        renderer.resize(global.innerWidth, global.innerHeight, global.devicePixelRatio || 1, quality());
+      }
+    }
 
     const playing = S.mode === 'playing';
     if (playing) {
@@ -378,6 +441,7 @@
       // Постоянное приминание вокруг идущего: широкий плотный след без разрывов между шагами.
       stamps.push([S.x, S.z, 0.56, 0.86 + 0.1 * clamp(speedK, 0, 1.2)]);
     }
+    updateFigure(dt, playing && !S.settingsOpen);
 
     const dayT = World.dayTFromCycle(S.cycleTime);
     const L = World.lightState(dayT, S.weather, S.flash, S.time);
@@ -394,9 +458,19 @@
     // Ливень дышит: интенсивность слегка гуляет волнами, как настоящие шквалы.
     const rainNow = clamp(S.weather.rain * (0.86 + 0.16 * Math.sin(S.time * 0.7) + 0.1 * Math.sin(S.time * 2.3 + 1.1)), 0, 1);
     renderer.updateTrample(dt, TRAMPLE_TILE, stamps, stamps.length);
+    let figRender = null;
+    if (S.fig.state !== 'hidden') {
+      const dive = S.fig.state === 'diving' ? clamp(S.fig.t / 0.6, 0, 1) : 0;
+      figRender = {
+        pos: [S.fig.x, World.height(S.fig.x, S.fig.z) - 0.03, S.fig.z],
+        dive: dive * dive * (3 - 2 * dive),
+        alpha: 1 - sstep(0.55, 1.0, dive),
+        variant: S.fig.variant
+      };
+    }
     S.renderStats = renderer.render({
       quality: q, cam, eye, light: L, weather: S.weather, time: S.time,
-      nodes: S.nodes, rain: rainNow, trampleTile: TRAMPLE_TILE
+      nodes: S.nodes, rain: rainNow, trampleTile: TRAMPLE_TILE, figure: figRender
     });
 
     // Звук погоды (не каждый кадр).
@@ -423,6 +497,7 @@
 
   // ---------- Отладочный API ----------
   global.__wheat = {
+    renderer,
     start() { enterPlay(false); },
     setTime(dayT) { S.cycleTime = World.cycleFromDayT(dayT); },
     setWeather(id) { setWeather(id, true); },
@@ -431,6 +506,7 @@
     setPaused(p) { if (p) openSettings(); else closeSettings(); },
     setQuality(id) { setQuality(id); },
     setTimeSpeed(v) { setTimeSpeed(v); },
+    spawnFigure(dist) { spawnFigure(dist); },
     openSettings() { openSettings(); },
     closeSettings() { closeSettings(); },
     getStats() {
@@ -441,7 +517,8 @@
         weather: S.weatherId, weatherCur: { wind: S.weather.wind, rain: S.weather.rain, storm: S.weather.storm, cloud: S.weather.cloud, fog: S.weather.fog },
         quality: S.qualityId, qualitySettings: quality(),
         nodes: S.nodeStats, render: S.renderStats, fps: S.fps, frameMs: S.frameMs,
-        player: { x: S.x, y: L ? World.height(S.x, S.z) + 1.72 : null, z: S.z, yaw: S.yaw, pitch: S.pitch },
+        player: { x: S.x, y: L ? World.height(S.x, S.z) + 1.72 : null, z: S.z, yaw: S.yaw, pitch: S.pitch }, resScale: S.resScale, loadScale: S.loadScale,
+        figure: { state: S.fig.state, timer: S.fig.timer, x: S.fig.x, z: S.fig.z, variant: S.fig.variant, approach: S.fig.approach },
         audio: { started: audio.started, mode: audio.mode, external: audio.externalOn, tracks: audio.externalTracks.length }
       };
     }

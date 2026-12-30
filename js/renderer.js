@@ -13,7 +13,9 @@
     };
   }
 
-  // ---------- Геометрия объёмного куста пшеницы (LOD0): 4 высоких стебля с проработанными колосьями ----------
+  // ---------- Геометрия объёмного куста пшеницы (LOD0): 4 стебля с крупными светлыми колосьями ----------
+  // Колос — простая плоская лента-«гребёнка»: узкая у основания, шире к середине, острым кончиком кверху.
+  // Объём даёт градиент в шейдере (тёмно-золотое основание → светло-кремовый кончик), а не геометрия.
   function buildSolidClump() {
     const verts = [], idx = [];
     const rnd = mulberry32(2027);
@@ -29,52 +31,45 @@
     for (let s = 0; s < 4; s++) {
       const ang = s * 1.571 + (rnd() - 0.5) * 0.9, rad = 0.05 + rnd() * 0.24;
       const bx = Math.cos(ang) * rad, bz = Math.sin(ang) * rad;
-      const H = 1.10 + rnd() * 0.14;
+      const H = 0.96 + rnd() * 0.12;
       const cx = (rnd() - 0.5) * 0.24, cz = (rnd() - 0.5) * 0.24;
       const P = (t) => [bx + cx * t * t, H * (t - 0.035 * t * t * t), bz + cz * t * t];
       const ts = [0, 0.52, 1.0], ws = [0.0068, 0.0056, 0.0036];
       for (let k = 0; k < 2; k++) ribbon(P(ts[k]), ws[k], ts[k] * 0.92, P(ts[k + 1]), ws[k + 1], ts[k + 1] * 0.92, 0, s, 0.12);
 
-      // Нижний лист и флаговый лист у самого колоса.
+      // Два листа: нижний и флаговый у колоса — широкие, светло-соломенные.
       for (let l = 0; l < 2; l++) {
-        const t = l === 0 ? 0.28 + rnd() * 0.14 : 0.72 + rnd() * 0.08;
+        const t = l === 0 ? 0.26 + rnd() * 0.14 : 0.70 + rnd() * 0.08;
         const p = P(t), la = rnd() * 6.283;
         const L = l === 0 ? 0.34 + rnd() * 0.14 : 0.26 + rnd() * 0.12;
         const tip = add(add(p, [Math.cos(la) * L, 0, Math.sin(la) * L]), [0, 0.06 + rnd() * 0.12 - l * 0.04, 0]);
-        ribbon(p, 0.017, t, tip, 0.0025, t + 0.16, 1, s, 0.85);
+        ribbon(p, 0.019, t, tip, 0.0025, t + 0.16, 1, s, 0.85);
       }
 
-      // Колос как в самой первой версии: стержень, 5 пышных зёрен в два ряда и 4 длинные ости.
+      // Колос: вытянутая «гребёнка» (как на референсе) — узкая, с лёгкими уступами-зёрнами,
+      // от тёмно-золотого основания к светло-кремовому кончику.
       const p0 = P(1.0);
-      const dir = norm([(rnd() - 0.5) * 0.16, 1.0, (rnd() - 0.5) * 0.16]);
-      const EL = 0.21 + rnd() * 0.06;
-      const pTop = add(p0, mul(dir, EL));
-      ribbon(p0, 0.0048, 1.0, pTop, 0.0030, 1.24, 2, s, 0.2);
-      const latA = rnd() * 6.283;
-      for (let k = 0; k < 5; k++) {
-        const f = 0.10 + k * 0.19;
-        const c = add(p0, mul(dir, EL * f));
-        const side = (k % 2 === 0) ? 1 : -1;
-        const la = latA + k * 2.3 + (rnd() - 0.5) * 0.7;
-        const lat = [Math.cos(la) * side, 0, Math.sin(la) * side];
-        const gd = norm(add(mul(dir, 0.62), mul(lat, 0.78)));
-        const GL = 0.078 + rnd() * 0.024;
-        const A = add(c, mul(gd, -GL * 0.45));
-        const M = add(c, mul(gd, GL * 0.12));
-        const B = add(c, mul(gd, GL * 0.72));
-        const tA = 1.03 + f * 0.13;
-        ribbon(A, 0.0032, tA, M, 0.0155, tA + 0.055, 2, s, 0.28);
-        ribbon(M, 0.0155, tA + 0.055, B, 0.0030, tA + 0.11, 2, s, 0.32);
+      const dir = norm([(rnd() - 0.5) * 0.14, 1.0, (rnd() - 0.5) * 0.14]);
+      const EL = 0.26 + rnd() * 0.06;
+      // Угловатый силуэт «шестиугольника»: узкое основание → широкие плечи к 36% → прямой сход к острию.
+      const fs = [0.0, 0.36, 1.0];
+      const wd = [0.007, 0.035, 0.002];
+      for (let k = 0; k < fs.length - 1; k++) {
+        ribbon(add(p0, mul(dir, EL * fs[k])), wd[k], 1.0 + fs[k] * 0.2,
+          add(p0, mul(dir, EL * fs[k + 1])), wd[k + 1], 1.0 + fs[k + 1] * 0.2, 2, s, 0.22);
       }
+
+      // Длинные тонкие ости из верхней половины колоса.
+      const latA = rnd() * 6.283;
       for (let a = 0; a < 4; a++) {
-        const f = 0.58 + 0.13 * a;
+        const f = 0.52 + 0.14 * a;
         const side = (a % 2 === 0) ? 1 : -1;
         const la = latA + a * 1.7 + 0.4;
         const lat = [Math.cos(la) * side, 0, Math.sin(la) * side];
-        const A = add(add(p0, mul(dir, EL * f)), mul(lat, 0.012));
+        const A = add(add(p0, mul(dir, EL * f)), mul(lat, 0.022));
         const ad = norm(add(mul(dir, 0.9), mul(lat, 0.32 + rnd() * 0.14)));
-        const B = add(A, mul(ad, 0.11 + rnd() * 0.07));
-        ribbon(A, 0.0028, 1.2, B, 0.0010, 1.3, 3, s, 0.6);
+        const B = add(A, mul(ad, 0.11 + rnd() * 0.08));
+        ribbon(A, 0.0028, 1.1 + f * 0.2, B, 0.0010, 1.22 + f * 0.2, 3, s, 0.6);
       }
     }
     return { verts: new Float32Array(verts), idx: new Uint32Array(idx), tris: idx.length / 3, indexCount: idx.length };
@@ -83,7 +78,7 @@
   function buildCards(lod) {
     const planes = lod === 1 ? [0, Math.PI / 3, 2 * Math.PI / 3] : lod === 2 ? [0, Math.PI / 2] : [0];
     const w = lod === 1 ? 1.02 : 1.0;
-    const h = lod === 4 ? 1.53 : 1.46;
+    const h = lod === 4 ? 1.34 : 1.28;
     const verts = [], idx = [];
     for (const a of planes) {
       const tx = Math.cos(a), tz = Math.sin(a), base = verts.length / 5;
@@ -108,6 +103,7 @@
   }
 
   // ---------- Процедурная текстура куста пшеницы для карточек LOD1..4 ----------
+  // Крупные светло-кремовые колосья (как на референсе) на тонких оливково-золотых стеблях.
   function drawWheatCard(size, far) {
     const c = document.createElement('canvas'); c.width = c.height = size;
     const x = c.getContext('2d'), S = size, rnd = mulberry32(far ? 913 : 427);
@@ -116,53 +112,59 @@
     const stemW = far ? S * 0.030 : S * 0.0115;
     for (let s = 0; s < stems; s++) {
       const baseX = S * (0.14 + 0.72 * rnd()), baseY = S * (0.994 + 0.005 * rnd());
-      const topX = S * (0.12 + 0.76 * rnd()), topY = S * (0.25 + 0.08 * rnd());
+      const topX = S * (0.12 + 0.76 * rnd()), topY = S * (0.26 + 0.10 * rnd());
       const ctrlX = (baseX + topX) * 0.5 + (rnd() - 0.5) * S * 0.16, ctrlY = S * (0.52 + 0.12 * rnd());
       const P = (t) => { const u = 1 - t; return [u * u * baseX + 2 * u * t * ctrlX + t * t * topX, u * u * baseY + 2 * u * t * ctrlY + t * t * topY]; };
       const D = (t) => [2 * (1 - t) * (ctrlX - baseX) + 2 * t * (topX - ctrlX), 2 * (1 - t) * (ctrlY - baseY) + 2 * t * (topY - ctrlY)];
 
-      let g = x.createLinearGradient(0, baseY, 0, topY);
-      g.addColorStop(0, '#3a2a10'); g.addColorStop(0.45, '#7e5a1d'); g.addColorStop(1, '#b58a36');
+      const g = x.createLinearGradient(0, baseY, 0, topY);
+      g.addColorStop(0, '#3e3212'); g.addColorStop(0.5, '#7d6526'); g.addColorStop(1, '#b0933e');
       x.strokeStyle = g; x.lineWidth = stemW * (0.85 + 0.3 * rnd());
       x.beginPath(); x.moveTo(baseX, baseY); x.quadraticCurveTo(ctrlX, ctrlY, topX, topY); x.stroke();
 
+      // Широкие светло-соломенные листья.
       const leaves = far ? 2 : 3;
       for (let l = 0; l < leaves; l++) {
-        const t = (!far && l === leaves - 1) ? 0.80 + 0.08 * rnd() : 0.26 + 0.44 * rnd();
+        const t = (!far && l === leaves - 1) ? 0.72 + 0.08 * rnd() : 0.24 + 0.42 * rnd();
         const p = P(t), side = (l % 2 === 0 ? 1 : -1) * (rnd() > 0.18 ? 1 : -1);
-        const len = S * (0.14 + 0.13 * rnd()), rise = S * (0.04 + 0.11 * rnd());
+        const len = S * (0.15 + 0.13 * rnd()), rise = S * (0.04 + 0.11 * rnd());
         const tipX = p[0] + side * len, tipY = p[1] - rise - S * 0.03;
         const cx = p[0] + side * len * 0.55, cy = p[1] - S * 0.11 - rnd() * S * 0.05;
         const lg = x.createLinearGradient(p[0], p[1], tipX, tipY);
-        lg.addColorStop(0, '#5e5a20'); lg.addColorStop(0.55, '#9c7c29'); lg.addColorStop(1, '#c49c40');
-        x.strokeStyle = lg; x.lineWidth = (far ? S * 0.026 : S * 0.0135) * (0.8 + 0.4 * rnd());
+        lg.addColorStop(0, '#9a7c22'); lg.addColorStop(0.5, '#d2b24a'); lg.addColorStop(1, '#ecd272');
+        x.strokeStyle = lg; x.lineWidth = (far ? S * 0.030 : S * 0.018) * (0.8 + 0.4 * rnd());
         x.beginPath(); x.moveTo(p[0], p[1]); x.quadraticCurveTo(cx, cy, tipX, tipY); x.stroke();
       }
 
-      // Колос как в самой первой версии: цепочка зёрен «зигзагом» и длинные ости.
+      // Колос: крупная светло-кремовая «пухлая» лопасть с прожилками-зёрнами и остями.
       const d = D(1), dl = Math.hypot(d[0], d[1]) || 1;
-      let dx = d[0] / dl * 0.45, dy = d[1] / dl * 0.45 - 0.62; const dn = Math.hypot(dx, dy) || 1; dx /= dn; dy /= dn;
-      const earLen = S * (far ? 0.205 : 0.17) * (0.9 + 0.25 * rnd());
-      const px = -dy, py = dx, grains = far ? 8 : 9;
-      for (let k = 0; k < grains; k++) {
-        const f = k / (grains - 1);
-        const cx = topX + dx * earLen * f + px * Math.sin(f * Math.PI) * (rnd() - 0.5) * S * 0.008;
-        const cy = topY + dy * earLen * f + py * Math.sin(f * Math.PI) * (rnd() - 0.5) * S * 0.008;
-        const gw = S * (far ? 0.040 : 0.0175) * (0.75 + 0.4 * Math.sin(f * Math.PI));
-        const gl = S * (far ? 0.072 : 0.032) * (0.8 + 0.3 * rnd());
-        const ang = Math.atan2(dy, dx) + (k % 2 ? 1 : -1) * 0.55;
-        x.save(); x.translate(cx, cy); x.rotate(ang);
-        const gg = x.createLinearGradient(-gl / 2, 0, gl / 2, 0);
-        gg.addColorStop(0, '#80500f'); gg.addColorStop(0.5, '#bd8b30'); gg.addColorStop(1, '#e3b658');
-        x.fillStyle = gg; x.beginPath(); x.ellipse(0, 0, gl * 0.5, gw * 0.5, 0, 0, Math.PI * 2); x.fill();
-        x.strokeStyle = 'rgba(86,54,12,0.55)'; x.lineWidth = Math.max(1, S * 0.0022); x.stroke();
-        x.restore();
+      let dx = d[0] / dl * 0.42, dy = d[1] / dl * 0.42 - 0.66; const dn = Math.hypot(dx, dy) || 1; dx /= dn; dy /= dn;
+      const px = -dy, py = dx;
+      const earLen = S * (far ? 0.24 : 0.225) * (0.92 + 0.22 * rnd());
+      const halfW = S * (far ? 0.037 : 0.034) * (0.9 + 0.25 * rnd());
+      const tipX = topX + dx * earLen, tipY = topY + dy * earLen;
+      // Угловатый «шестиугольный» колос (как на референсе): узкое основание, широкие плечи к 36%, острый кончик.
+      // Цвет — градиент от тёмно-золотого основания к кремовому кончику.
+      const prof = [[0.0, 0.16], [0.36, 1.0], [1.0, 0.04]];
+      const L = [], R = [];
+      for (const [f, w] of prof) {
+        const cx = topX + dx * earLen * f, cy = topY + dy * earLen * f;
+        L.push([cx + px * halfW * w, cy + py * halfW * w]);
+        R.push([cx - px * halfW * w, cy - py * halfW * w]);
       }
-      x.strokeStyle = 'rgba(208,168,86,0.8)'; x.lineWidth = far ? Math.max(1.4, S * 0.008) : Math.max(1, S * 0.003);
+      const eg = x.createLinearGradient(topX, topY, tipX, tipY);
+      eg.addColorStop(0, '#b98f2e'); eg.addColorStop(0.45, '#e3c052'); eg.addColorStop(0.85, '#f2dc84'); eg.addColorStop(1, '#f8e8a4');
+      x.fillStyle = eg;
+      x.beginPath(); x.moveTo(L[0][0], L[0][1]);
+      for (let k = 1; k < L.length; k++) x.lineTo(L[k][0], L[k][1]);
+      for (let k = R.length - 2; k >= 0; k--) x.lineTo(R[k][0], R[k][1]);
+      x.closePath(); x.fill();
+      // Ости: тонкие светлые линии из верхней половины колоса.
+      x.strokeStyle = 'rgba(244, 216, 128, 0.9)'; x.lineWidth = far ? Math.max(1.4, S * 0.008) : Math.max(1, S * 0.0036);
       const awns = far ? 7 : 10;
       for (let a = 0; a < awns; a++) {
-        const f = 0.35 + 0.65 * rnd(), bx = topX + dx * earLen * f, by = topY + dy * earLen * f;
-        const spread = (rnd() - 0.5) * S * 0.13, alen = S * (0.09 + 0.10 * rnd());
+        const f = 0.45 + 0.5 * rnd(), bx = topX + dx * earLen * f, by = topY + dy * earLen * f;
+        const spread = (rnd() - 0.5) * S * 0.10, alen = S * (0.08 + 0.09 * rnd());
         x.beginPath(); x.moveTo(bx, by); x.lineTo(bx + dx * alen + px * spread, by + dy * alen + py * spread); x.stroke();
       }
     }
@@ -207,6 +209,7 @@
       trample: mk(S.FULLSCREEN_VS, S.TRAMPLE_FS, 'trample'),
       rain: mk(S.RAIN_VS, S.RAIN_FS, 'rain'),
       splash: mk(S.SPLASH_VS, S.SPLASH_FS, 'splash'),
+      figure: mk(S.FIGURE_VS, S.FIGURE_FS, 'figure'),
       bright: mk(S.FULLSCREEN_VS, S.BRIGHT_FS, 'bright'),
       blur: mk(S.FULLSCREEN_VS, S.BLUR_FS, 'blur'),
       final: mk(S.FULLSCREEN_VS, S.FINAL_FS, 'final')
@@ -325,8 +328,30 @@
     const gl = this.gl;
     this.tex.cardNear = this._texture2D(drawWheatCard(512, false), { premultiply: true });
     this.tex.cardFar = this._texture2D(drawWheatCard(128, true), { premultiply: true });
-    // 1×1 белая/чёрная заглушки не нужны: все нужные текстуры создаются отдельно.
-    void gl;
+    // Шесть силуэтов «прохожего» из js/silhouettes.js: чёрные фигуры с альфа-каналом.
+    // Пока картинка грузится, на текстуре прозрачный 1×1 пиксель.
+    this.tex.figures = []; this.figAspect = [];
+    const figs = Array.isArray(global.WHEAT_SILHOUETTES) ? global.WHEAT_SILHOUETTES : [];
+    for (const src of figs) {
+      const tex = gl.createTexture();
+      this._bindTex(0, tex);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      const idx = this.tex.figures.length;
+      this.tex.figures.push(tex); this.figAspect.push(0.3);
+      const img = new Image();
+      img.onload = () => {
+        this._bindTex(0, tex);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+        gl.generateMipmap(gl.TEXTURE_2D);
+        this.figAspect[idx] = img.naturalWidth / Math.max(1, img.naturalHeight);
+      };
+      img.src = src;
+    }
   };
 
   Renderer.prototype._initTrample = function () {
@@ -444,7 +469,7 @@
     const wind = [L.windDir[0], L.windDir[1], L.windStrength, L.gust];
     const time = F.time;
     const cloudCover = M.clamp(1 - (Wx.cloud - 0.25) / 0.35, 0, 1);
-    const cloudShadow = 0.85;
+    const cloudShadow = 0.5;
 
     // ---------- 0. Тени ----------
     let shadowOn = 0, shadowVP = null;
@@ -548,13 +573,30 @@
       const near = n.lod <= 2;
       if ((near ? 1 : 2) !== boundCardTex) { this._bindTex(0, near ? this.tex.cardNear : this.tex.cardFar); boundCardTex = near ? 1 : 2; }
       const c = this.vao.cards[n.lod];
-      u.i('uLod', n.lod); u.f('uAlphaCut', near ? 0.30 : (n.lod === 3 ? 0.22 : 0.16)); u.f('uCardBright', near ? 0.96 : 1.0);
+      u.i('uLod', n.lod); u.f('uAlphaCut', near ? 0.30 : (n.lod === 3 ? 0.22 : 0.16)); u.f('uCardBright', near ? 0.92 : 0.94);
       u.v2('uNodeOrigin', n.x0, n.z0); u.f('uNodeSize', n.size); u.i('uM', n.m); u.f('uSeed', 11.0 + n.lod * 3.17);
       gl.bindVertexArray(c.vao);
       gl.drawElementsInstanced(gl.TRIANGLES, c.indexCount, gl.UNSIGNED_INT, 0, n.count);
       stats.drawCalls++; stats.instances += n.count; stats.triangles += n.count * c.tris;
     }
     gl.bindVertexArray(null);
+
+    // Тёмный силуэт человека вдали (редкий «прохожий»): за пшеницей по глубине, но перед дождём.
+    if (F.figure && this.tex.figures.length) {
+      const nf = this.tex.figures.length;
+      const vi = ((F.figure.variant | 0) % nf + nf) % nf;
+      p = this.prog.figure; u = p.set; gl.useProgram(p.p);
+      u.m4('uVP', cam.vp); u.v3('uCam', F.eye); u.v3('uFigPos', F.figure.pos);
+      u.f('uFigDive', F.figure.dive); u.f('uFigAlpha', F.figure.alpha); u.f('uFigAspect', this.figAspect[vi]);
+      u.v3('uFogColor', L.fogColor); u.f('uFogDensity', L.fogDensity); u.tex('uFigTex', 0);
+      this._bindTex(0, this.tex.figures[vi]);
+      gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false);
+      gl.bindVertexArray(this.vao.rain.vao);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      gl.bindVertexArray(null);
+      stats.drawCalls += 1; stats.triangles += 2;
+      gl.depthMask(true); gl.disable(gl.BLEND);
+    }
 
     // Дождь
     if (F.rain > 0.01) {

@@ -288,8 +288,8 @@ void main(){
   float gustN = vnoise(p * 0.022 - uWind.xy * uTime * (0.18 + uWind.z * 0.25) + vec2(4.3, 1.1));
   float waveAmt = 0.35 + 0.65 * uWind.z;
   float canopyLight = 0.5 + 0.22 * wave * waveAmt + 0.18 * (gustN - 0.5) * uWind.w * 2.0;
-  vec3 canopy = mix(vec3(0.20, 0.12, 0.035), vec3(0.64, 0.44, 0.13), clamp(canopyLight + (n1 - 0.5) * 0.55, 0.0, 1.0));
-  canopy = mix(canopy, vec3(0.42, 0.37, 0.12), smoothstep(0.55, 0.85, n2) * 0.28);
+  vec3 canopy = mix(vec3(0.28, 0.17, 0.015), vec3(0.90, 0.62, 0.08), clamp(canopyLight + (n1 - 0.5) * 0.55, 0.0, 1.0));
+  canopy = mix(canopy, vec3(0.62, 0.50, 0.09), smoothstep(0.55, 0.85, n2) * 0.28);
   canopy *= 0.82 + 0.36 * n3;
 
   float farBlend = smoothstep(26.0, 95.0, vDist);
@@ -421,23 +421,28 @@ void main(){
 
   vec3 albedo;
   if (vPart < 0.5) {
-    albedo = mix(vec3(0.13, 0.09, 0.035), vec3(0.62, 0.44, 0.14), smoothstep(0.08, 0.75, vT));
-    albedo = mix(albedo, albedo * vec3(1.08, 0.95, 0.78), vStemHue);
+    // Стебель: тёмный оливково-золотой у земли, светлее к колосу.
+    albedo = mix(vec3(0.14, 0.10, 0.025), vec3(0.58, 0.44, 0.12), smoothstep(0.08, 0.75, vT));
+    albedo = mix(albedo, albedo * vec3(1.06, 0.97, 0.84), vStemHue);
   } else if (vPart < 1.5) {
-    albedo = mix(vec3(0.10, 0.12, 0.035), vec3(0.50, 0.37, 0.11), smoothstep(0.0, 0.8, vT));
-    albedo = mix(albedo, vec3(0.42, 0.34, 0.10), vStemHue * 0.6);
+    // Лист: широкий, золотисто-соломенный.
+    albedo = mix(vec3(0.32, 0.25, 0.06), vec3(0.92, 0.76, 0.26), smoothstep(0.0, 0.7, vT));
+    albedo = mix(albedo, vec3(0.82, 0.68, 0.24), vStemHue * 0.5);
   } else if (vPart < 2.5) {
-    albedo = mix(vec3(0.50, 0.29, 0.07), vec3(0.93, 0.65, 0.22), smoothstep(0.98, 1.24, vT));
-    albedo *= 0.84 + 0.32 * vStemHue;
+    // Колос: ровный градиент от тёмно-золотого основания к светло-кремовому кончику.
+    albedo = mix(vec3(0.62, 0.46, 0.11), vec3(1.12, 0.99, 0.48), smoothstep(1.0, 1.2, vT));
+    albedo *= 0.95 + 0.10 * vStemHue;
   } else {
-    albedo = mix(vec3(0.56, 0.42, 0.15), vec3(0.88, 0.70, 0.33), vStemHue);
+    // Ости: тонкие, светло-соломенные.
+    albedo = mix(vec3(0.80, 0.68, 0.26), vec3(1.02, 0.90, 0.42), vStemHue);
   }
-  albedo *= 0.88 + 0.24 * vTint.x;
-  albedo *= mix(vec3(1.0), vec3(1.08, 0.95, 0.82), vStemHue * 0.8);
-  albedo *= 0.9 + 0.2 * vnoise(vWorld.xz * 3.0);
+  albedo *= 0.90 + 0.20 * vTint.x;
+  albedo *= mix(vec3(1.0), vec3(1.05, 0.98, 0.88), vStemHue * 0.8);
+  albedo *= 0.92 + 0.16 * vnoise(vWorld.xz * 3.0);
 
   vec3 direct = uLightCol * (ndl * 0.74 + back * 0.36) * sh * csh;
-  vec3 ambient = mix(uAmbBot, uAmbTop, 0.45 + 0.55 * N.y) * ao;
+  // Рассеянный свет для пшеницы чуть теплее небесного: иначе тень и низ кустов уходят в холодный серый.
+  vec3 ambient = mix(uAmbBot, uAmbTop, 0.45 + 0.55 * N.y) * ao * vec3(1.14, 1.0, 0.62);
   vec3 col = albedo * (direct + ambient * 0.78);
   vec3 H = normalize(L + V);
   float spec = pow(max(dot(N, H), 0.0), 36.0) * ((vPart > 1.5 && vPart < 2.5) ? 0.55 : 0.08) * sh * (1.0 - uWetness * 0.3);
@@ -489,7 +494,7 @@ void main(){
   if (uLod >= 3) {
     vec3 toCam = uCam - vec3(wxz.x, baseY + 0.6, wxz.y);
     vec2 right = normalize(vec2(toCam.z, -toCam.x) + vec2(1e-5, 0.0));
-    float w = (uLod == 3 ? 1.08 : 1.32) * (0.9 + r1 * 0.2);
+    float w = (uLod == 3 ? 1.14 : (uLod == 4 ? 1.55 : 1.32)) * (0.9 + r1 * 0.2);
     offXZ = right * (aPos.x * w);
   } else {
     offXZ = rot * aPos.xz;
@@ -543,7 +548,8 @@ void main(){
   vec3 albedo = t.rgb / max(t.a, 1e-4);
   albedo *= uCardBright * (0.86 + 0.24 * vTint.x) * mix(vec3(1.0), vec3(1.06, 0.97, 0.85), vTint.y);
   vec3 direct = uLightCol * (ndl * 0.42 + 0.20 + back * 0.42) * mix(0.45, 1.0, sh) * csh;
-  vec3 ambient = mix(uAmbBot, uAmbTop, 0.75) * 0.78;
+  // Тёплый рассеянный свет: дальние карточки не должны сереть/синеть в дымке.
+  vec3 ambient = mix(uAmbBot, uAmbTop, 0.75) * 0.78 * vec3(1.20, 1.0, 0.56);
   vec3 col = albedo * (direct + ambient);
   vec3 H = normalize(L + V);
   col += uLightCol * pow(max(dot(N, H), 0.0), 24.0) * 0.16 * sh * albedo;
@@ -719,6 +725,46 @@ void main(){
 }
 `;
 
+  // Тёмный силуэт человека вдали: вертикальный билборд, прижатый к земле.
+  // При «нырке» сжимается вниз (uFigDive 0..1) и растворяется в тумане/пшенице.
+  const FIGURE_VS = `${COMMON}
+layout(location = 0) in vec2 aCorner;
+uniform mat4 uVP;
+uniform vec3 uCam;
+uniform vec3 uFigPos;
+uniform float uFigDive;
+uniform float uFigAspect;
+uniform float uFogDensity;
+out vec2 vUV;
+out float vFog;
+void main(){
+  vec3 toCam = uCam - uFigPos;
+  vec3 right = normalize(cross(vec3(0.0, 1.0, 0.0), toCam));
+  float dive = uFigDive;
+  float H = 2.75 * (1.0 - 0.94 * dive);
+  float W = H * uFigAspect * (1.0 + 0.18 * dive);
+  vec3 wp = uFigPos + right * (aCorner.x * W * 0.5) + vec3(0.0, aCorner.y * H, 0.0);
+  gl_Position = uVP * vec4(wp, 1.0);
+  vUV = vec2(aCorner.x * 0.5 + 0.5, aCorner.y);
+  vFog = fogAmount(distance(uCam, uFigPos), uFogDensity);
+}
+`;
+  const FIGURE_FS = `#version 300 es
+precision highp float;
+in vec2 vUV;
+in float vFog;
+out vec4 fragColor;
+uniform sampler2D uFigTex;
+uniform vec3 uFogColor;
+uniform float uFigAlpha;
+void main(){
+  float a = texture(uFigTex, vec2(vUV.x, 1.0 - vUV.y)).a * uFigAlpha;
+  if (a < 0.02) discard;
+  vec3 col = mix(vec3(0.016, 0.014, 0.020), uFogColor, vFog);
+  fragColor = vec4(col, a);
+}
+`;
+
   // ============================== ПОСТ-ОБРАБОТКА ==============================
   const BRIGHT_FS = `#version 300 es
 precision highp float;
@@ -798,7 +844,7 @@ void main(){
     COMMON, SHADOW, WIND, CLOUDSHADOW, FULLSCREEN_VS,
     SKY_FS, TERRAIN_VS, TERRAIN_FS,
     SOLID_VS, SOLID_FS, CARD_VS, CARD_FS, SHADOW_SOLID_FS, SHADOW_CARD_FS,
-    TRAMPLE_FS, RAIN_VS, RAIN_FS, SPLASH_VS, SPLASH_FS,
+    TRAMPLE_FS, RAIN_VS, RAIN_FS, SPLASH_VS, SPLASH_FS, FIGURE_VS, FIGURE_FS,
     BRIGHT_FS, BLUR_FS, FINAL_FS
   };
 })(window);
