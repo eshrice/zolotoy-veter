@@ -31,18 +31,33 @@ uniform sampler2D uShadowMap;
 uniform mat4 uShadowVP;
 uniform float uShadowOn;
 uniform float uShadowTexel;
-float shadowSample(vec3 wp, vec3 N, vec3 L){
-  if (uShadowOn < 0.5) return 1.0;
+// xy — координаты в карте теней, z — глубина с bias, w — попала ли точка в карту.
+vec4 shadowCoords(vec3 wp, vec3 N, vec3 L){
   vec4 sp = uShadowVP * vec4(wp + N * 0.045 + L * 0.025, 1.0);
   vec3 c = sp.xyz / sp.w * 0.5 + 0.5;
-  if (c.x < 0.004 || c.x > 0.996 || c.y < 0.004 || c.y > 0.996 || c.z > 0.999) return 1.0;
+  float inside = (c.x < 0.004 || c.x > 0.996 || c.y < 0.004 || c.y > 0.996 || c.z > 0.999) ? 0.0 : 1.0;
   float bias = 0.0011 + 0.0018 * (1.0 - abs(dot(N, L)));
+  return vec4(c.xy, c.z - bias, inside);
+}
+// Один тап — для земли и дальних карточек, где важна скорость заливки.
+float shadowTap(vec3 wp, vec3 N, vec3 L){
+  if (uShadowOn < 0.5) return 1.0;
+  vec4 c = shadowCoords(wp, N, L);
+  if (c.w < 0.5) return 1.0;
+  return c.z <= texture(uShadowMap, c.xy).r ? 1.0 : 0.0;
+}
+// 4 тапа ромбом — мягкая кромка для объёмной пшеницы вблизи (было 9 тапов).
+float shadowSample(vec3 wp, vec3 N, vec3 L){
+  if (uShadowOn < 0.5) return 1.0;
+  vec4 c = shadowCoords(wp, N, L);
+  if (c.w < 0.5) return 1.0;
+  vec2 o = vec2(0.7) * uShadowTexel;
   float lit = 0.0;
-  for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
-    float d = texture(uShadowMap, c.xy + vec2(float(x), float(y)) * uShadowTexel).r;
-    lit += (c.z - bias <= d) ? 1.0 : 0.0;
-  }
-  return lit / 9.0;
+  lit += (c.z <= texture(uShadowMap, c.xy + vec2(-o.x, -o.y)).r) ? 1.0 : 0.0;
+  lit += (c.z <= texture(uShadowMap, c.xy + vec2( o.x, -o.y)).r) ? 1.0 : 0.0;
+  lit += (c.z <= texture(uShadowMap, c.xy + vec2(-o.x,  o.y)).r) ? 1.0 : 0.0;
+  lit += (c.z <= texture(uShadowMap, c.xy + vec2( o.x,  o.y)).r) ? 1.0 : 0.0;
+  return lit * 0.25;
 }
 `;
 
@@ -85,9 +100,11 @@ float cloudShadowAt(vec2 wp){
   vec2 wd = normalize(uWind.xy + vec2(1e-5, 0.0));
   float spd = 0.55 + uWind.z * 0.8;
   vec2 p = wp * 0.0048 - wd * uTime * 0.052 * spd;
-  float n = fbm3(p + vec2(2.3, 6.1)) * 0.66 + fbm4(p * 2.4 + vec2(9.0, 3.0) - wd * uTime * 0.022 * spd) * 0.34;
-  float th = mix(0.60, 0.30, uCloudCover);
-  float c = smoothstep(th, th + 0.12, n);
+  // Два октавных шума вместо семи (fbm3+fbm4): мягкие бегущие пятна тени при заметно меньшей нагрузке на пиксель.
+  float n = vnoise(p * 1.15 + vec2(2.3, 6.1) - wd * uTime * 0.014 * spd) * 0.60
+          + vnoise(p * 2.65 + vec2(9.0, 3.0)) * 0.40;
+  float th = mix(0.62, 0.34, uCloudCover);
+  float c = smoothstep(th, th + 0.14, n);
   return 1.0 - c * uCloudShadow;
 }
 `;
@@ -108,7 +125,7 @@ vec3 cloudColor(vec2 p, vec2 sdir, float th, out float alpha){
   vec2 drift2 = uWindDir * uTime * 0.004 * uCloudSpeed;
   float w = fbm3(q * 0.85 + vec2(3.1, 7.7) - drift2);
   vec2 qq = q + vec2(w - 0.5) * 0.62;
-  float base = fbm5(qq + vec2(1.3, 4.2));
+  float base = fbm4(qq + vec2(1.3, 4.2));
   float detail = fbm3(qq * 3.2 + vec2(5.2, 1.1) + w * 1.4);
   float dens = base * 0.80 + detail * 0.20;
   float thL = th + (vnoise(q * 0.33 + vec2(4.0, 1.5)) - 0.5) * 0.075;
@@ -273,8 +290,8 @@ void main(){
   vec2 p = vWorld.xz;
   vec3 N = normalize(vNormal);
   vec3 L = normalize(uLightDir);
-  float n1 = fbm4(p * 0.055);
-  float n2 = fbm4(p * 0.55 + vec2(3.1, 7.7));
+  float n1 = fbm3(p * 0.055);
+  float n2 = fbm3(p * 0.55 + vec2(3.1, 7.7));
   float n3 = vnoise(p * 7.0);
   float n4 = vnoise(p * 31.0);
 
@@ -297,7 +314,7 @@ void main(){
   albedo *= mix(1.0, 0.58, uWetness);
 
   float ndl = max(dot(N, L), 0.0);
-  float sh = mix(1.0, shadowSample(vWorld, N, L), uShadowStrength);
+  float sh = mix(1.0, shadowTap(vWorld, N, L), uShadowStrength);
   float csh = cloudShadowAt(p);
   vec3 direct = uLightCol * ndl * sh * csh;
   vec3 amb = mix(uAmbBot, uAmbTop, 0.5 + 0.5 * N.y);
@@ -381,7 +398,10 @@ void main(){
   vec3 pos = vec3(wxz.x + lxz.x, baseY + yLocal, wxz.y + lxz.y);
   pos.xz += lean * tt2 * hScale * 1.45;
   pos.y -= yLocal * 0.26 * bendK * tt2;
-  pos.xz += vec2(-uWind.y, uWind.x) * sin(uTime * (2.2 + uWind.z * 3.0) + stemPhase * 4.0 + aT * 3.0) * aFlutter * (0.018 + 0.062 * uWind.z) * aT;
+  // Трепет зависит только от aT и фазы стебля: в точках стыка (стебель-лист, стебель-колос, колос-ость)
+  // aT совпадает, поэтому детали не расходятся и не «плавают» отдельно. Сильнее всего — на кончиках колоса.
+  float flutAmp = (0.020 + 0.060 * uWind.z) * aT * (0.35 + 0.65 * smoothstep(0.55, 1.15, aT));
+  pos.xz += vec2(-uWind.y, uWind.x) * sin(uTime * (2.2 + uWind.z * 3.0) + stemPhase * 4.0 + aT * 3.0) * flutAmp;
 
   vec3 toCam = uCam - pos;
   vec3 right = normalize(cross(vec3(0.0, 1.0, 0.0), toCam) + vec3(1e-5, 0.0, 0.0));
@@ -408,6 +428,7 @@ out vec4 fragColor;
 uniform vec3 uCam, uLightDir, uLightCol, uAmbTop, uAmbBot, uFogColor;
 uniform float uFogDensity, uTime, uWetness, uFlash;
 uniform vec4 uWind;
+uniform vec4 uGlow; // xyz — огонь в бойнице башни, w — сила (ночью ~1)
 ${CLOUDSHADOW}
 void main(){
   vec3 V = normalize(uCam - vWorld);
@@ -448,6 +469,22 @@ void main(){
   float spec = pow(max(dot(N, H), 0.0), 36.0) * ((vPart > 1.5 && vPart < 2.5) ? 0.55 : 0.08) * sh * (1.0 - uWetness * 0.3);
   col += uLightCol * spec * csh;
   col += albedo * uFlash * 0.55;
+
+  // Ночью огонь из бойницы башни даёт тёплый отблеск на колосьях в её сторону: мягкое затухание,
+  // сильнее на самих колосьях, с узким бликом и тёплым контровым светом сквозь колос.
+  if (uGlow.w > 0.002) {
+    vec3 Lg = uGlow.xyz - vWorld;
+    float gd2 = dot(Lg, Lg), gdl = sqrt(gd2);
+    vec3 Ln = Lg / max(gdl, 1e-3);
+    float att = 1.0 / (1.0 + gd2 * 0.0009);
+    float wrap = max(dot(N, Ln) * 0.75 + 0.25, 0.0);
+    float backG = pow(max(dot(-V, Ln), 0.0), 3.0);
+    vec3 Hg = normalize(Ln + V);
+    float glint = pow(max(dot(N, Hg), 0.0), 6.0);
+    float earK = (vPart > 1.5) ? (vPart < 2.5 ? 1.0 : 0.75) : 0.20;
+    float tipK = vPart > 1.5 && vPart < 2.5 ? 0.75 + 0.45 * smoothstep(1.0, 1.15, vT) : 1.0;
+    col += vec3(1.0, 0.53, 0.21) * uGlow.w * att * earK * tipK * (albedo * (wrap * 0.45 + backG * 0.45) + glint * 1.5);
+  }
 
   float dist = length(uCam - vWorld);
   col = mix(col, uFogColor, fogAmount(dist, uFogDensity));
@@ -534,6 +571,7 @@ uniform sampler2D uCardTex;
 uniform vec3 uCam, uLightDir, uLightCol, uAmbTop, uAmbBot, uFogColor;
 uniform float uFogDensity, uTime, uFlash, uAlphaCut, uCardBright;
 uniform vec4 uWind;
+uniform vec4 uGlow;
 ${CLOUDSHADOW}
 void main(){
   vec4 t = texture(uCardTex, vUV);
@@ -543,7 +581,7 @@ void main(){
   vec3 N = normalize(vNormal);
   float ndl = max(dot(N, L), 0.0);
   float back = pow(max(dot(-V, L), 0.0), 2.0);
-  float sh = shadowSample(vWorld, N, L);
+  float sh = shadowTap(vWorld, N, L);
   float csh = cloudShadowAt(vWorld.xz);
   vec3 albedo = t.rgb / max(t.a, 1e-4);
   albedo *= uCardBright * (0.86 + 0.24 * vTint.x) * mix(vec3(1.0), vec3(1.06, 0.97, 0.85), vTint.y);
@@ -554,6 +592,19 @@ void main(){
   vec3 H = normalize(L + V);
   col += uLightCol * pow(max(dot(N, H), 0.0), 24.0) * 0.16 * sh * albedo;
   col += albedo * uFlash * 0.5;
+  // Тёплый ночной отблеск огня из башни на колосьях карточек (верхняя светлая часть текстуры).
+  if (uGlow.w > 0.002) {
+    vec3 Lg = uGlow.xyz - vWorld;
+    float gd2 = dot(Lg, Lg), gdl = sqrt(gd2);
+    vec3 Ln = Lg / max(gdl, 1e-3);
+    float att = 1.0 / (1.0 + gd2 * 0.0009);
+    float luma = dot(albedo, vec3(0.35, 0.5, 0.15));
+    float earK = smoothstep(0.48, 0.78, vUV.y) * (0.35 + 0.65 * smoothstep(0.55, 0.95, luma));
+    float wrap = max(dot(N, Ln) * 0.75 + 0.25, 0.0);
+    vec3 Hg = normalize(Ln + V);
+    float glint = pow(max(dot(N, Hg), 0.0), 6.0);
+    col += vec3(1.0, 0.53, 0.21) * uGlow.w * att * earK * (albedo * wrap * 0.5 + glint * 1.3);
+  }
   float dist = length(uCam - vWorld);
   col = mix(col, uFogColor, fogAmount(dist, uFogDensity));
   fragColor = vec4(col, 1.0);
@@ -636,16 +687,20 @@ void main(){
   float box = 32.0;
   vec2 rel = mod(rnd * box - uCam.xz, box) - box * 0.5;
   float wstr = (0.25 + uWind.z * 0.55) * uWind.w;
-  vec2 wdir = uWind.xy * wstr; // все капли наклонены в одну сторону — по ветру
+  vec2 wdir = uWind.xy * wstr; // ветер дует в +wdir (туда же гнётся пшеница)
   float dropH = 12.5 + rnd2.x * 3.0;
   vec3 topPos = vec3(uCam.x + rel.x, uCam.y + dropH, uCam.z + rel.y);
-  vec3 pos0 = topPos - vec3(wdir.x, 1.0, wdir.y) * (fall * rangeY);
-  vec3 vel = normalize(vec3(wdir.x * 1.25, -1.0, wdir.y * 1.25));
+  // Скорость капли: вниз + по ветру. Траектория и направление полосы берутся из ОДНОГО вектора vel,
+  // поэтому полоса всегда параллельна реальному полёту капли (раньше наклон полосы не совпадал с траекторией,
+  // а по ветру капли летели в обратную сторону).
+  vec3 vel = normalize(vec3(wdir.x, -1.0, wdir.y));
+  vec3 pos0 = topPos + vel * (fall * rangeY);
   float len = (0.18 + 0.38 * hc) * (0.8 + 0.4 * rnd2.y) + uWind.z * 0.20;
   vec3 toCam = normalize(uCam - pos0);
   vec3 right = normalize(cross(vel, toCam) + vec3(1e-5, 0.0, 0.0));
   float wid = 0.0055 + 0.0075 * hc;
-  vec3 p = pos0 + vel * (aCorner.y * len) + right * (aCorner.x * wid);
+  // Голова капли в pos0, хвост тянется строго назад по траектории.
+  vec3 p = pos0 - vel * (aCorner.y * len) + right * (aCorner.x * wid);
   p = mix(uCam + vec3(0.0, -80.0, 0.0), p, on);
   gl_Position = uVP * vec4(p, 1.0);
   vUV = aCorner;
@@ -765,6 +820,170 @@ void main(){
 }
 `;
 
+  // ============================== КАМЕННАЯ БАШНЯ ==============================
+  const TOWER_VS = `#version 300 es
+  precision highp float;
+  layout(location = 0) in vec3 aPos;
+  layout(location = 1) in vec3 aNrm;
+  layout(location = 2) in vec2 aUV;
+  layout(location = 3) in float aMat;
+  uniform mat4 uVP;
+  uniform vec3 uTowerPos;
+  out vec3 vWorld;
+  out vec3 vNrm;
+  out vec2 vUV;
+  out float vMat;
+  void main(){
+    vec3 wp = uTowerPos + aPos;
+    vWorld = wp; vNrm = aNrm; vUV = aUV; vMat = aMat;
+    gl_Position = uVP * vec4(wp, 1.0);
+  }
+  `;
+  const TOWER_FS = `${COMMON}
+  in vec3 vWorld;
+  in vec3 vNrm;
+  in vec2 vUV;
+  in float vMat;
+  out vec4 fragColor;
+  uniform sampler2D uStoneTex;
+  uniform vec3 uCam, uLightDir, uLightCol, uAmbTop, uAmbBot, uFogColor;
+  uniform float uFogDensity, uTime, uFlash, uNightK;
+  uniform float uWinA, uWinZ, uWinR;
+  uniform vec3 uGlowPos;
+  uniform vec4 uWind;
+  ${CLOUDSHADOW}
+  // Пламя в бойнице: медленные неровные пульсации, без резких миганий.
+  float flameFlick(){
+    return 0.86 + 0.10 * sin(uTime * 6.7 + 1.1) * sin(uTime * 2.9 + 0.4) + 0.05 * sin(uTime * 11.3 + 0.3) + 0.03 * sin(uTime * 19.0 + 2.2);
+  }
+  void main(){
+    vec3 N = normalize(vNrm);
+    vec3 L = normalize(uLightDir);
+    vec3 col;
+    float fl = flameFlick();
+    // Днём огонь едва тлеет, с сумерками разгорается.
+    float fireK = 0.10 + 1.0 * uNightK;
+    float wa = vUV.x * (6.2831853 / 8.0);
+    float da = atan(sin(wa - uWinA), cos(wa - uWinA)) * uWinR;
+    float dz = vUV.y * 2.4 - uWinZ;
+    if (vMat > 1.5) {
+      // Сама бойница: горячее ядро в нижней части (там очаг), к краям и вверх — оранжевый и темнее.
+      float ux = clamp(da / (uWinR * 0.055), -1.0, 1.0);
+      float uy = clamp(dz / 0.95, -1.0, 1.0);
+      float core = exp(-ux * ux * 1.7) * exp(-(uy + 0.30) * (uy + 0.30) * 0.9);
+      float edge = smoothstep(1.0, 0.70, abs(ux)) * smoothstep(1.0, 0.84, abs(uy));
+      vec3 cDeep = vec3(0.50, 0.14, 0.030);
+      vec3 cMid = vec3(1.00, 0.48, 0.15);
+      vec3 cHot = vec3(1.00, 0.82, 0.50);
+      vec3 wcol = mix(cDeep, cMid, smoothstep(0.0, 0.5, core));
+      wcol = mix(wcol, cHot, smoothstep(0.42, 1.0, core));
+      // Языки пламени: яркость чуть бежит вверх по прорези.
+      float lick = 0.9 + 0.1 * sin(uTime * 3.1 + uy * 4.5);
+      // Вдали прямоугольную прорезь гасим: там свет должен читаться круглым огоньком (за счёт ореола),
+      // а не светящимся столбиком в пиксель шириной.
+      float wfar = smoothstep(55.0, 160.0, distance(uCam, vWorld));
+      col = wcol * edge * (0.14 + 5.2 * uNightK) * fl * lick * 2.3 * (1.0 - 0.93 * wfar);
+    } else if (vMat > 0.5) {
+      // Тёмные проёмы (арочные пролёты машикулей): почти чёрные, только чуть синевы неба.
+      col = vec3(0.012, 0.012, 0.016) + uAmbTop * 0.03;
+    } else {
+      vec3 alb = texture(uStoneTex, vUV).rgb;
+      float ndl = max(dot(N, L), 0.0);
+      float csh = cloudShadowAt(vWorld.xz);
+      vec3 direct = uLightCol * ndl * csh;
+      // Вертикальные стены видят полнеба; сверху (гребни, зубцы, площадки) — всё небо.
+      vec3 amb = mix(uAmbBot, uAmbTop, 0.5 + 0.5 * N.y);
+      amb = mix((uAmbTop + uAmbBot) * 0.5, amb, mix(0.55, 1.0, abs(N.y)));
+      // Тёплый отблеск золотого поля на стенах — теневой стороне не даёт уйти в синеву.
+      vec3 bounce = vec3(0.55, 0.42, 0.14) * (uLightCol * max(L.y, 0.0) * 0.35 + uAmbTop * 0.25);
+      amb += bounce * (1.0 - 0.5 * abs(N.y));
+      col = alb * (direct * 1.05 + amb * 1.1);
+      // Свет из бойницы как точечный источник на стене: ярче всего у самой прорези, с затуханием
+      // по расстоянию до окна (а не по UV) — подсвечивает камень, зубцы и машикули вокруг.
+      vec3 Lp = uGlowPos - vWorld;
+      float pd2 = dot(Lp, Lp);
+      float pdl = sqrt(pd2);
+      float pndl = max(dot(N, Lp / max(pdl, 1e-3)), 0.0);
+      float nearA = 1.0 / (1.0 + pd2 * 0.50);
+      float broadA = 1.0 / (1.0 + pd2 * 0.045);
+      float spill = (pndl * nearA * 2.6 + broadA * 0.16 * (0.5 + 0.5 * pndl)) * fireK * fl;
+      col += alb * vec3(1.0, 0.52, 0.20) * spill;
+      // Тёплый ореол вплотную к прорези (мягкое рассеяние в швах кладки).
+      float halo = exp(-da * da / 0.16 - dz * dz / 0.55);
+      col += vec3(0.30, 0.12, 0.035) * halo * fireK * fl * 0.55;
+    }
+    col += vec3(0.9, 0.95, 1.0) * uFlash * 0.06 * (1.0 - step(1.5, vMat));
+    col = mix(col, uFogColor, fogAmount(distance(uCam, vWorld), uFogDensity));
+    fragColor = vec4(col, 1.0);
+  }
+  `;
+
+  // Ореол вокруг бойницы: вытянутый по вертикали (форма прорези), тёплое ядро → янтарная середина → оранжевая дымка.
+  // Размер и яркость зависят от расстояния: вблизи — лишь лёгкое свечение поверх камня, вдали — заметный огонёк.
+  const TOWERGLOW_VS = `#version 300 es
+  precision highp float;
+  layout(location = 0) in vec2 aCorner;
+  uniform mat4 uVP;
+  uniform vec3 uCam;
+  uniform vec3 uGlowPos;
+  uniform vec2 uGlowSize;
+  out vec2 vUV;
+  void main(){
+    vec3 toCam = uCam - uGlowPos;
+    vec3 right = normalize(cross(vec3(0.0, 1.0, 0.0), toCam) + vec3(1e-5, 0.0, 0.0));
+    vec3 up = normalize(cross(toCam, right));
+    vec2 q = vec2(aCorner.x, aCorner.y * 2.0 - 1.0);
+    vec3 wp = uGlowPos + right * (q.x * uGlowSize.x) + up * (q.y * uGlowSize.y);
+    gl_Position = uVP * vec4(wp, 1.0);
+    vUV = q;
+  }
+  `;
+  const TOWERGLOW_FS = `#version 300 es
+  precision highp float;
+  in vec2 vUV;
+  out vec4 fragColor;
+  uniform float uGlowAlpha;
+  uniform float uRound; // 0 — вытянутый ореол прорези вблизи, 1 — круглый источник света вдали
+  vec2 rot2(vec2 p, float a){ float c = cos(a), s = sin(a); return vec2(c * p.x - s * p.y, s * p.x + c * p.y); }
+  // Луч-«искра» вдоль оси x в повёрнутых координатах: тонкий поперёк, затухает вдоль.
+  float ray(vec2 p, float ang, float thin, float fall){
+    vec2 q = rot2(p, ang);
+    return exp(-q.y * q.y * thin) * exp(-abs(q.x) * fall);
+  }
+  void main(){
+    float x = vUV.x, y = vUV.y;
+    float r = length(vUV), r2 = r * r;
+    float core = exp(-(x * x * 64.0 + y * y * 2.4));
+    float mid  = exp(-(x * x * 10.0 + y * y * 0.95));
+    float haze = exp(-(x * x * 2.4 + y * y * 0.50));
+    vec3 slitCol = vec3(1.00, 0.86, 0.62) * core * 0.95
+                 + vec3(1.00, 0.55, 0.22) * mid  * 0.36
+                 + vec3(0.95, 0.38, 0.12) * haze * 0.10;
+
+    // Вдали — как пересвеченный фонарь в ночи: очень яркое жёлто-белое ядро, вокруг мягкое сияние,
+    // горизонтальный и почти вертикальный лучи-блики, косые тонкие лучи и широкая тёплая дымка.
+    vec3 cHot = vec3(1.00, 0.88, 0.58);
+    vec3 cGold = vec3(1.00, 0.62, 0.22);
+    vec3 cAmber = vec3(0.96, 0.40, 0.11);
+    float coreR = exp(-r2 * 30.0);
+    float innerR = exp(-r2 * 7.5);
+    float haloR = exp(-r2 * 2.0);
+    float hRay = ray(vUV, 0.055, 260.0, 2.5);        // горизонтальный блик (чуть наклонён)
+    float hSoft = ray(vUV, 0.055, 24.0, 2.3);        // его мягкое широкое основание
+    float vRay = ray(vUV, 1.40, 420.0, 2.1);         // почти вертикальная яркая «игла» (слегка наискось)
+    float vSoft = ray(vUV, 1.40, 60.0, 2.4);
+    float dRay = ray(vUV, 0.73, 520.0, 3.5) + ray(vUV, -0.73, 520.0, 3.7); // два косых тонких луча
+    vec3 roundCol = cHot * (coreR * 5.4 + hRay * 1.15 + vRay * 1.45 + dRay * 0.85)
+                  + cGold * (innerR * 0.95 + hSoft * 0.34 + vSoft * 0.30)
+                  + cAmber * (haloR * 0.26);
+
+    float roundK = clamp(uRound, 0.0, 1.0);
+    float fade = mix(smoothstep(1.0, 0.55, r), smoothstep(1.0, 0.86, r), roundK);
+    vec3 col = mix(slitCol, roundCol, roundK);
+    fragColor = vec4(col * fade * uGlowAlpha, 1.0);
+  }
+  `;
+
   // ============================== ПОСТ-ОБРАБОТКА ==============================
   const BRIGHT_FS = `#version 300 es
 precision highp float;
@@ -799,12 +1018,25 @@ out vec4 fragColor;
 uniform sampler2D uScene;
 uniform sampler2D uBloom;
 uniform vec2 uTexel;
+uniform vec2 uBlur;      // смаз в центре экрана (сдвиг UV от поворота/шага камеры)
+uniform float uBlurZoom; // радиальный смаз от движения вперёд/назад
 uniform float uTime, uBloomStr, uExposure, uFxaa, uContrast, uSat, uVig, uGrain;
 float luma(vec3 c){ return dot(c, vec3(0.299, 0.587, 0.114)); }
 vec3 aces(vec3 x){ return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0); }
 void main(){
   vec2 uv = vUV;
-  vec3 rgbM = texture(uScene, uv).rgb;
+  // Моушен-блюр камеры: 5 отсчётов сцены вдоль вектора движения пикселя (постоянная + радиальная часть).
+  vec2 bv = uBlur + (uv - 0.5) * uBlurZoom;
+  float bl = length(bv);
+  if (bl > 0.055) bv *= 0.055 / bl;
+  vec3 rgbM;
+  if (length(bv) > 0.0006) {
+    rgbM  = texture(uScene, uv - bv).rgb * 0.14
+          + texture(uScene, uv - bv * 0.5).rgb * 0.21
+          + texture(uScene, uv).rgb * 0.30
+          + texture(uScene, uv + bv * 0.5).rgb * 0.21
+          + texture(uScene, uv + bv).rgb * 0.14;
+  } else rgbM = texture(uScene, uv).rgb;
   vec3 col = rgbM;
   if (uFxaa > 0.5) {
     vec3 rgbNW = texture(uScene, uv + vec2(-1.0, -1.0) * uTexel).rgb;
@@ -845,6 +1077,7 @@ void main(){
     SKY_FS, TERRAIN_VS, TERRAIN_FS,
     SOLID_VS, SOLID_FS, CARD_VS, CARD_FS, SHADOW_SOLID_FS, SHADOW_CARD_FS,
     TRAMPLE_FS, RAIN_VS, RAIN_FS, SPLASH_VS, SPLASH_FS, FIGURE_VS, FIGURE_FS,
+    TOWER_VS, TOWER_FS, TOWERGLOW_VS, TOWERGLOW_FS,
     BRIGHT_FS, BLUR_FS, FINAL_FS
   };
 })(window);

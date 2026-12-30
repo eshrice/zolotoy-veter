@@ -38,6 +38,8 @@
     time: 0, hintTimer: 0,
     flash: 0, nextLightning: 3.5, pulseT: 0, pulseV: 0,
     fig: { state: 'hidden', timer: 60, t: 0, x: 0, z: 0, variant: 0, approach: 0 },
+    whistleCd: 0, // свист со стороны силуэта — не чаще раза в 2 минуты
+    ghostTimer: 100, // чужие шаги где-то рядом — случайно раз в ~2 минуты
     sensitivity: clamp((saved.sensitivity == null ? 100 : saved.sensitivity) / 100, 0.4, 2.4),
     fps: 60, frameMs: 16, resScale: 1, loadScale: 1, adaptTimer: 3,
     nodes: null, nodeStats: null, renderStats: null, light: null,
@@ -238,7 +240,8 @@
     audio.setMode('play');
     S.mode = 'playing';
     S.hintTimer = 0;
-    S.fig.state = 'hidden'; S.fig.timer = 60; S.fig.t = 0; S.fig.approach = 0;
+    S.fig.state = 'hidden'; S.fig.timer = 60; S.fig.t = 0; S.fig.approach = 0; S.whistleCd = 0;
+    S.ghostTimer = 70 + Math.random() * 50;
     document.body.classList.add('playing');
     overlay.classList.add('leaving');
     setTimeout(() => {
@@ -337,10 +340,17 @@
     f.x = S.x - Math.sin(a) * dist; f.z = S.z - Math.cos(a) * dist;
     f.variant = Math.floor(Math.random() * nf);
     f.state = 'standing'; f.approach = 0; f.t = 0;
+    // Раз в 2 минуты вместе с силуэтом с его стороны раздаётся женский свист (панорама по направлению).
+    if (S.whistleCd <= 0) {
+      S.whistleCd = 120;
+      const dx = f.x - S.x, dz = f.z - S.z, dl = Math.hypot(dx, dz) || 1;
+      audio.whistle(((dx * Math.cos(S.yaw) - dz * Math.sin(S.yaw)) / dl) * 0.9);
+    }
   }
   function updateFigure(dt, active) {
     const f = S.fig;
     if (!active) return;
+    if (S.whistleCd > 0) S.whistleCd -= dt;
     if (f.state === 'hidden') {
       f.timer -= dt;
       if (f.timer <= 0) { f.timer = 60; spawnFigure(); }
@@ -359,6 +369,18 @@
     }
   }
 
+  // Чужие шаги: раз в ~2 минуты случайно кто-то проходит по пшенице позади или с одного из боков.
+  function ghostWalk() {
+    const side = Math.random() < 0.5 ? -1 : 1;
+    if (Math.random() < 0.42) audio.phantomWalk((Math.random() - 0.5) * 0.5, 1); // позади
+    else audio.phantomWalk(side * (0.55 + Math.random() * 0.3), 0.25 + Math.random() * 0.35); // сбоку
+  }
+  function updateGhostWalk(dt, active) {
+    if (!active) return;
+    S.ghostTimer -= dt;
+    if (S.ghostTimer <= 0) { S.ghostTimer = 95 + Math.random() * 65; ghostWalk(); }
+  }
+
   function frame(now) {
     requestAnimationFrame(frame);
     let dt = (now - lastNow) / 1000; lastNow = now;
@@ -373,18 +395,22 @@
     S.adaptTimer -= dt;
     if (S.adaptTimer <= 0 && S.time > 3) {
       S.adaptTimer = 2.0;
-      if (S.fps < 48) {
-        if (S.resScale > 0.56) {
-          S.resScale = Math.max(0.56, S.resScale - 0.12);
+      // Сначала удешевляем поле (короче LOD-кольца, меньше геометрии), и только в крайнем случае
+      // трогаем разрешение — и не ниже 0.75, чтобы картинка не превращалась в «мыло».
+      if (S.fps < 50) {
+        if (S.loadScale > 0.5) {
+          S.loadScale = Math.max(0.5, S.loadScale - 0.1);
+        } else if (S.resScale > 0.75) {
+          S.resScale = Math.max(0.75, S.resScale - 0.08);
           renderer.resize(global.innerWidth, global.innerHeight, global.devicePixelRatio || 1, quality());
-        } else if (S.loadScale > 0.64) {
-          S.loadScale = Math.max(0.64, S.loadScale - 0.12);
         }
-      } else if (S.fps > 58 && S.loadScale < 1) {
-        S.loadScale = Math.min(1, S.loadScale + 0.08);
-      } else if (S.fps > 57 && S.resScale < 1) {
-        S.resScale = Math.min(1, S.resScale + 0.06);
-        renderer.resize(global.innerWidth, global.innerHeight, global.devicePixelRatio || 1, quality());
+      } else if (S.fps > 57) {
+        if (S.resScale < 1) {
+          S.resScale = Math.min(1, S.resScale + 0.05);
+          renderer.resize(global.innerWidth, global.innerHeight, global.devicePixelRatio || 1, quality());
+        } else if (S.loadScale < 1) {
+          S.loadScale = Math.min(1, S.loadScale + 0.06);
+        }
       }
     }
 
@@ -424,6 +450,12 @@
       S.vx += (mx * maxSpd - S.vx) * k; S.vz += (mz * maxSpd - S.vz) * k;
       const dx = S.vx * dt, dz = S.vz * dt;
       S.x += dx; S.z += dz;
+      // Башня непроходима: не даём войти внутрь цоколя (радиус 4.2 м).
+      const tw = global.WHEAT_TOWER;
+      if (tw) {
+        const tx = S.x - tw.x, tz = S.z - tw.z, td = Math.hypot(tx, tz);
+        if (td < 4.5 && td > 1e-4) { S.x = tw.x + tx / td * 4.5; S.z = tw.z + tz / td * 4.5; }
+      }
       const moved = Math.hypot(dx, dz);
       speedK = clamp(Math.hypot(S.vx, S.vz) / 2.15, 0, 1.9);
       const stride = sprint ? 2.25 : 1.72;
@@ -442,6 +474,7 @@
       stamps.push([S.x, S.z, 0.56, 0.86 + 0.1 * clamp(speedK, 0, 1.2)]);
     }
     updateFigure(dt, playing && !S.settingsOpen);
+    updateGhostWalk(dt, playing && !S.settingsOpen);
 
     const dayT = World.dayTFromCycle(S.cycleTime);
     const L = World.lightState(dayT, S.weather, S.flash, S.time);
@@ -507,6 +540,7 @@
     setQuality(id) { setQuality(id); },
     setTimeSpeed(v) { setTimeSpeed(v); },
     spawnFigure(dist) { spawnFigure(dist); },
+    ghostWalk() { ghostWalk(); },
     openSettings() { openSettings(); },
     closeSettings() { closeSettings(); },
     getStats() {
@@ -519,7 +553,7 @@
         nodes: S.nodeStats, render: S.renderStats, fps: S.fps, frameMs: S.frameMs,
         player: { x: S.x, y: L ? World.height(S.x, S.z) + 1.72 : null, z: S.z, yaw: S.yaw, pitch: S.pitch }, resScale: S.resScale, loadScale: S.loadScale,
         figure: { state: S.fig.state, timer: S.fig.timer, x: S.fig.x, z: S.fig.z, variant: S.fig.variant, approach: S.fig.approach },
-        audio: { started: audio.started, mode: audio.mode, external: audio.externalOn, tracks: audio.externalTracks.length }
+        audio: { started: audio.started, mode: audio.mode, external: audio.externalOn, tracks: audio.externalTracks.length, track: audio.audioEl ? String(audio.audioEl.currentSrc || audio.audioEl.src || '').split('/').pop() : '', playing: !!(audio.audioEl && !audio.audioEl.paused), t: audio.audioEl ? +(audio.audioEl.currentTime || 0).toFixed(1) : 0, whistle: !!(audio.whistleEl && !audio.whistleEl.paused), whistleCd: S.whistleCd, ghostTimer: S.ghostTimer }
       };
     }
   };

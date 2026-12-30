@@ -59,6 +59,7 @@
       for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
     }
     this._makeCrunchBufs();
+    this._initWhistle();
 
     this._initAmbience();
     this._initMusic();
@@ -234,6 +235,29 @@
     if (wet > 0.05) this._burst({ type: 'lowpass', freq: 520, q: 0.7, gain: 0.14 * vol * wet, dur: 0.16, attack: 0.01, delay: 0.015, pan });
   };
 
+  // Чужие шаги в пшенице: короткая серия из 4–6 шагов где-то позади или сбоку.
+  // pan — направление (-1 слева .. +1 справа), behind — 0 сбоку .. 1 позади (глуше, тише, с эхом).
+  AudioEngine.prototype.phantomWalk = function (pan, behind) {
+    if (!this.ctx || this.ctx.state !== 'running') return;
+    const b = clamp(behind == null ? 0.5 : behind, 0, 1);
+    const n = 4 + Math.floor(Math.random() * 3);
+    const stepSec = rnd(0.54, 0.66);
+    const t0 = this.ctx.currentTime + 0.15;
+    const vol = (0.44 - 0.16 * b) * rnd(0.88, 1.1);
+    const lp = 1 - 0.45 * b; // сзади шаги глуше
+    for (let i = 0; i < n; i++) {
+      const t = t0 + i * stepSec + rnd(-0.025, 0.025);
+      const w = vol * (0.72 + 0.28 * Math.min(1, Math.min((i + 1) / 2, (n - i) / 2))); // края серии тише
+      const p = clamp(pan + (i % 2 ? -0.08 : 0.08), -1, 1);
+      this._burst({ type: 'lowpass', freq: rnd(95, 125) * lp, q: 0.6, gain: 0.10 * w, dur: 0.11, attack: 0.006, pan: p * 0.5, when: t });
+      this._crunch({ freq: rnd(420, 720) * lp, q: 0.8, gain: 0.42 * w, dur: rnd(0.20, 0.27), rate: rnd(0.82, 0.96), pan: p, when: t });
+      this._crunch({ freq: rnd(560, 980) * lp, q: 1.0, gain: 0.24 * w, dur: rnd(0.16, 0.23), rate: rnd(0.9, 1.08), delay: rnd(0.035, 0.07), pan: p * 0.8, when: t });
+      this._crunch({ freq: rnd(2500, 3900) * lp, q: 0.6, gain: 0.15 * w, dur: rnd(0.11, 0.17), rate: rnd(0.95, 1.2), delay: rnd(0.01, 0.04), pan: p, when: t });
+      // Далёкое эхо шага: тише, глуше и с задержкой — звук «не в голове», а где-то в поле.
+      this._crunch({ freq: rnd(380, 620) * lp, q: 0.7, gain: 0.12 * w, dur: rnd(0.24, 0.32), rate: rnd(0.72, 0.86), delay: rnd(0.085, 0.12), pan: -p * 0.35, when: t });
+    }
+  };
+
   AudioEngine.prototype.thunder = function (power, delay) {
     if (!this.ctx || this.ctx.state !== 'running') return;
     const p = clamp(power == null ? 0.8 : power, 0.2, 1.2), d = Math.max(0, delay || 0);
@@ -241,6 +265,29 @@
     this._burst({ type: 'lowpass', freq: rnd(130, 190), freqEnd: 42, q: 0.5, gain: 0.62 * p, dur: rnd(2.8, 4.2), attack: 0.07, delay: d, pan, dest: this.ambBus });
     this._burst({ type: 'lowpass', freq: 380, freqEnd: 70, q: 0.7, gain: 0.24 * p, dur: 0.8, attack: 0.03, delay: d + 0.02, pan: -pan * 0.6, dest: this.ambBus });
     this._burst({ type: 'lowpass', freq: 95, freqEnd: 38, q: 0.5, gain: 0.45 * p, dur: rnd(2.2, 3.4), attack: 0.15, delay: d + rnd(0.28, 0.55), pan, dest: this.ambBus });
+  };
+
+  // ---------- Свист (assets/whistle.mp3, «Женский свист» с directory.audio, Creative Commons) ----------
+  AudioEngine.prototype._initWhistle = function () {
+    try {
+      const ctx = this.ctx, a = new Audio('assets/whistle.mp3'); a.preload = 'auto';
+      const src = ctx.createMediaElementSource(a);
+      const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 4200; lp.Q.value = 0.4;
+      const g = ctx.createGain(); g.gain.value = 0.55;
+      src.connect(lp); lp.connect(g);
+      if (ctx.createStereoPanner) { const p = ctx.createStereoPanner(); g.connect(p); p.connect(this.sfxBus); this.whistlePan = p; }
+      else g.connect(this.sfxBus);
+      this.whistleEl = a; this.whistleGain = g;
+    } catch (e) { this.whistleEl = null; }
+  };
+
+  AudioEngine.prototype.whistle = function (pan) {
+    const a = this.whistleEl;
+    if (!a || !this.ctx) return;
+    if (this.whistlePan) this.whistlePan.pan.value = clamp(pan || 0, -1, 1);
+    // В дождь и грозу свист тонет в шуме.
+    this.whistleGain.gain.value = 0.55 * (1 - clamp((this.wx.rain || 0) * 0.5, 0, 0.45));
+    try { a.currentTime = 0; const p = a.play(); if (p && p.catch) p.catch(() => {}); } catch (e) { /* noop */ }
   };
 
   // ---------- Музыка ----------

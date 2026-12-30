@@ -6,4 +6,6 @@
      { title: "Спокойный вечер", src: "assets/music/evening.ogg" }
    ];
    Оставить пустым — играет оригинальная встроенная эмбиент-тема. */
-window.WHEAT_MUSIC_TRACKS = [];
+window.WHEAT_MUSIC_TRACKS = [
+  { title: "Dreiton", src: "assets/music/dreiton.mp3" }
+];

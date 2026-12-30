@@ -31,11 +31,13 @@
     for (let s = 0; s < 4; s++) {
       const ang = s * 1.571 + (rnd() - 0.5) * 0.9, rad = 0.05 + rnd() * 0.24;
       const bx = Math.cos(ang) * rad, bz = Math.sin(ang) * rad;
-      const H = 0.96 + rnd() * 0.12;
+      const H = 1.28 + rnd() * 0.14; // длинный стебель (было 0.96–1.08)
       const cx = (rnd() - 0.5) * 0.24, cz = (rnd() - 0.5) * 0.24;
       const P = (t) => [bx + cx * t * t, H * (t - 0.035 * t * t * t), bz + cz * t * t];
+      // t вершины = параметр высоты P(t): по нему шейдер гнёт стебель, поэтому верх стебля (t=1)
+      // обязан совпадать с основанием колоса (тоже t=1) — иначе колос «отрывается» и плывёт отдельно.
       const ts = [0, 0.52, 1.0], ws = [0.0068, 0.0056, 0.0036];
-      for (let k = 0; k < 2; k++) ribbon(P(ts[k]), ws[k], ts[k] * 0.92, P(ts[k + 1]), ws[k + 1], ts[k + 1] * 0.92, 0, s, 0.12);
+      for (let k = 0; k < 2; k++) ribbon(P(ts[k]), ws[k], ts[k], P(ts[k + 1]), ws[k + 1], ts[k + 1], 0, s, 0.12);
 
       // Два листа: нижний и флаговый у колоса — широкие, светло-соломенные.
       for (let l = 0; l < 2; l++) {
@@ -58,16 +60,23 @@
       ribbon(p1, 0.032, 1.07, p2, 0.008, 1.15, 2, s, 0.3);
 
       // Длинные тонкие ости из верхней половины колоса.
+      // Точка крепления лежит на оси колоса (p0→p1→p2) и берёт тот же aT, что и ось колоса:
+      // иначе при изгибе/трепетании основание ости уезжало от гребня и висело отдельно.
+      const earAt = (f) => add(add(p0, mul(dir, EL * f)), [0, -0.012 * Math.max(0, 2 * f - 1), 0]);
+      const earT = (f) => f <= 0.5 ? 1.0 + 0.14 * f : 1.07 + 0.16 * (f - 0.5);
       const latA = rnd() * 6.283;
       for (let a = 0; a < 4; a++) {
         const f = 0.45 + 0.15 * a;
         const side = (a % 2 === 0) ? 1 : -1;
         const la = latA + a * 1.7 + 0.4;
         const lat = [Math.cos(la) * side, 0, Math.sin(la) * side];
-        const A = add(add(p0, mul(dir, EL * f)), mul(lat, 0.014));
+        // Смещение 0.0045 меньше минимальной полуширины колоса (0.008..0.032),
+        // поэтому основание ости в экране всегда внутри гребня, а не сбоку от него.
+        const A = add(earAt(f), mul(lat, 0.0045));
         const ad = norm(add(mul(dir, 0.9), mul(lat, 0.32 + rnd() * 0.14)));
         const B = add(A, mul(ad, 0.11 + rnd() * 0.08));
-        ribbon(A, 0.0028, 1.1 + f * 0.2, B, 0.0010, 1.22 + f * 0.2, 3, s, 0.6);
+        const at = earT(f);
+        ribbon(A, 0.0028, at, B, 0.0010, at + 0.1, 3, s, 0.6);
       }
     }
     return { verts: new Float32Array(verts), idx: new Uint32Array(idx), tris: idx.length / 3, indexCount: idx.length };
@@ -76,7 +85,7 @@
   function buildCards(lod) {
     const planes = lod === 1 ? [0, Math.PI / 3, 2 * Math.PI / 3] : lod === 2 ? [0, Math.PI / 2] : [0];
     const w = lod === 1 ? 1.02 : 1.0;
-    const h = lod === 4 ? 1.34 : 1.28;
+    const h = 1.70; // высота карточки: длинный стебель + колос целиком, без обрезки сверху
     const verts = [], idx = [];
     for (const a of planes) {
       const tx = Math.cos(a), tz = Math.sin(a), base = verts.length / 5;
@@ -102,15 +111,20 @@
 
   // ---------- Процедурная текстура куста пшеницы для карточек LOD1..4 ----------
   // Крупные светло-кремовые колосья (как на референсе) на тонких оливково-золотых стеблях.
-  function drawWheatCard(size, far) {
+  function drawWheatCard(size, far, h) {
     const c = document.createElement('canvas'); c.width = c.height = size;
     const x = c.getContext('2d'), S = size, rnd = mulberry32(far ? 913 : 427);
     x.clearRect(0, 0, S, S); x.lineCap = 'round'; x.lineJoin = 'round';
+    // Карточка стала выше (длиннее стебель): колос и листья рисуем в прежнем масштабе.
+    // K переводит старые доли текстуры (высота 1.28 м) в новую высоту h.
+    const K = 1.28 / h;
     const stems = far ? 7 : 8;
-    const stemW = far ? S * 0.030 : S * 0.0115;
+    const stemW = (far ? S * 0.030 : S * 0.0115) * K;
     for (let s = 0; s < stems; s++) {
       const baseX = S * (0.14 + 0.72 * rnd()), baseY = S * (0.994 + 0.005 * rnd());
-      const topX = S * (0.12 + 0.76 * rnd()), topY = S * (0.26 + 0.10 * rnd());
+      const topX = S * (0.12 + 0.76 * rnd());
+      // Основание колоса на 0.30 м выше прежнего — удлиняется именно стебель.
+      const topY = S * (1 - (1.28 * (0.74 - 0.10 * rnd()) + 0.30) / h);
       const ctrlX = (baseX + topX) * 0.5 + (rnd() - 0.5) * S * 0.16, ctrlY = S * (0.52 + 0.12 * rnd());
       const P = (t) => { const u = 1 - t; return [u * u * baseX + 2 * u * t * ctrlX + t * t * topX, u * u * baseY + 2 * u * t * ctrlY + t * t * topY]; };
       const D = (t) => [2 * (1 - t) * (ctrlX - baseX) + 2 * t * (topX - ctrlX), 2 * (1 - t) * (ctrlY - baseY) + 2 * t * (topY - ctrlY)];
@@ -125,12 +139,12 @@
       for (let l = 0; l < leaves; l++) {
         const t = (!far && l === leaves - 1) ? 0.72 + 0.08 * rnd() : 0.24 + 0.42 * rnd();
         const p = P(t), side = (l % 2 === 0 ? 1 : -1) * (rnd() > 0.18 ? 1 : -1);
-        const len = S * (0.15 + 0.13 * rnd()), rise = S * (0.04 + 0.11 * rnd());
-        const tipX = p[0] + side * len, tipY = p[1] - rise - S * 0.03;
-        const cx = p[0] + side * len * 0.55, cy = p[1] - S * 0.11 - rnd() * S * 0.05;
+        const len = S * (0.15 + 0.13 * rnd()) * K, rise = S * (0.04 + 0.11 * rnd()) * K;
+        const tipX = p[0] + side * len, tipY = p[1] - rise - S * 0.03 * K;
+        const cx = p[0] + side * len * 0.55, cy = p[1] - S * (0.11 + rnd() * 0.05) * K;
         const lg = x.createLinearGradient(p[0], p[1], tipX, tipY);
         lg.addColorStop(0, '#9a7c22'); lg.addColorStop(0.5, '#d2b24a'); lg.addColorStop(1, '#ecd272');
-        x.strokeStyle = lg; x.lineWidth = (far ? S * 0.030 : S * 0.018) * (0.8 + 0.4 * rnd());
+        x.strokeStyle = lg; x.lineWidth = (far ? S * 0.030 : S * 0.018) * K * (0.8 + 0.4 * rnd());
         x.beginPath(); x.moveTo(p[0], p[1]); x.quadraticCurveTo(cx, cy, tipX, tipY); x.stroke();
       }
 
@@ -138,8 +152,8 @@
       const d = D(1), dl = Math.hypot(d[0], d[1]) || 1;
       let dx = d[0] / dl * 0.42, dy = d[1] / dl * 0.42 - 0.66; const dn = Math.hypot(dx, dy) || 1; dx /= dn; dy /= dn;
       const px = -dy, py = dx;
-      const earLen = S * (far ? 0.24 : 0.225) * (0.92 + 0.22 * rnd());
-      const halfW = S * (far ? 0.037 : 0.034) * (0.9 + 0.25 * rnd());
+      const earLen = S * (far ? 0.24 : 0.225) * (0.92 + 0.22 * rnd()) * K;
+      const halfW = S * (far ? 0.037 : 0.034) * (0.9 + 0.25 * rnd()) * K;
       const tipX = topX + dx * earLen, tipY = topY + dy * earLen;
       // Угловатый «шестиугольный» колос (как на референсе): узкое основание, широкие плечи к 36%, острый кончик.
       // Цвет — градиент от тёмно-золотого основания к кремовому кончику.
@@ -158,12 +172,55 @@
       for (let k = R.length - 2; k >= 0; k--) x.lineTo(R[k][0], R[k][1]);
       x.closePath(); x.fill();
       // Ости: тонкие светлые линии из верхней половины колоса.
-      x.strokeStyle = 'rgba(244, 216, 128, 0.9)'; x.lineWidth = far ? Math.max(1.4, S * 0.008) : Math.max(1, S * 0.0036);
+      x.strokeStyle = 'rgba(244, 216, 128, 0.9)'; x.lineWidth = far ? Math.max(1.4, S * 0.008 * K) : Math.max(1, S * 0.0036 * K);
       const awns = far ? 7 : 10;
       for (let a = 0; a < awns; a++) {
         const f = 0.45 + 0.5 * rnd(), bx = topX + dx * earLen * f, by = topY + dy * earLen * f;
-        const spread = (rnd() - 0.5) * S * 0.10, alen = S * (0.08 + 0.09 * rnd());
+        const spread = (rnd() - 0.5) * S * 0.10 * K, alen = S * (0.08 + 0.09 * rnd()) * K;
         x.beginPath(); x.moveTo(bx, by); x.lineTo(bx + dx * alen + px * spread, by + dy * alen + py * spread); x.stroke();
+      }
+    }
+    return c;
+  }
+
+  // ---------- Серая каменная кладка башни (бесшовная по обеим осям) ----------
+  // Один тайл = 2.75 × 2.4 м: 4 кирпича в ряд, 5 рядов со смещением через ряд.
+  function drawStoneTexture(size) {
+    const c = document.createElement('canvas'); c.width = c.height = size;
+    const x = c.getContext('2d'), S = size, rnd = mulberry32(5551);
+    x.fillStyle = '#252528'; x.fillRect(0, 0, S, S); // раствор
+    const cols = 4, rows = 5, bw = S / cols, bh = S / rows, gap = Math.max(2, S * 0.009);
+    for (let r = 0; r < rows; r++) {
+      const off = (r % 2) * bw * 0.5;
+      for (let k = -1; k <= cols; k++) {
+        const bx = k * bw + off, by = r * bh;
+        const tone = 0.33 + rnd() * 0.2, warm = (rnd() - 0.5) * 0.03;
+        const cr = Math.round(255 * Math.min(1, tone + warm)), cg = Math.round(255 * tone), cb = Math.round(255 * Math.min(1, tone - warm * 0.5 + 0.012));
+        const dots = [];
+        for (let d = 0; d < 30; d++) dots.push([rnd(), rnd(), 0.004 + rnd() * 0.012, 0.35 + rnd() * 0.7, rnd() < 0.5, rnd() * 0.12]);
+        const ix = bx + gap, iy = by + gap, iw = bw - gap * 2, ih = bh - gap * 2;
+        for (const ox of [0, -S, S]) {
+          const px = ix + ox;
+          if (px > S || px + iw < 0) continue;
+          x.save(); x.beginPath(); x.rect(px, iy, iw, ih); x.clip();
+          x.fillStyle = `rgb(${cr},${cg},${cb})`; x.fillRect(px, iy, iw, ih);
+          x.fillStyle = 'rgba(255,255,255,0.07)'; x.fillRect(px, iy, iw, Math.max(1, S * 0.006));
+          x.fillStyle = 'rgba(0,0,0,0.18)'; x.fillRect(px, iy + ih - Math.max(1, S * 0.009), iw, Math.max(1, S * 0.009));
+          for (const [u, v, rr, ry, dark, al] of dots) {
+            x.fillStyle = dark ? `rgba(0,0,0,${al})` : `rgba(255,255,255,${al * 0.5})`;
+            x.beginPath(); x.ellipse(px + u * iw, iy + v * ih, rr * S, rr * S * ry, 0, 0, 6.283); x.fill();
+          }
+          x.restore();
+        }
+      }
+    }
+    // Пятна выветривания поверх кладки (заворачиваются через край).
+    for (let i = 0; i < 70; i++) {
+      const px = rnd() * S, py = rnd() * S, pr = S * (0.02 + rnd() * 0.07), ry = 0.4 + rnd() * 0.8;
+      x.fillStyle = rnd() < 0.55 ? `rgba(0,0,0,${0.03 + rnd() * 0.05})` : `rgba(190,190,185,${0.02 + rnd() * 0.04})`;
+      for (const ox of [0, -S, S]) for (const oy of [0, -S, S]) {
+        if (px + ox + pr < 0 || px + ox - pr > S || py + oy + pr * ry < 0 || py + oy - pr * ry > S) continue;
+        x.beginPath(); x.ellipse(px + ox, py + oy, pr, pr * ry, 0, 0, 6.283); x.fill();
       }
     }
     return c;
@@ -208,6 +265,8 @@
       rain: mk(S.RAIN_VS, S.RAIN_FS, 'rain'),
       splash: mk(S.SPLASH_VS, S.SPLASH_FS, 'splash'),
       figure: mk(S.FIGURE_VS, S.FIGURE_FS, 'figure'),
+      tower: mk(S.TOWER_VS, S.TOWER_FS, 'tower'),
+      towerGlow: mk(S.TOWERGLOW_VS, S.TOWERGLOW_FS, 'towerGlow'),
       bright: mk(S.FULLSCREEN_VS, S.BRIGHT_FS, 'bright'),
       blur: mk(S.FULLSCREEN_VS, S.BLUR_FS, 'blur'),
       final: mk(S.FULLSCREEN_VS, S.FINAL_FS, 'final')
@@ -296,6 +355,23 @@
       const c = buildCards(lod);
       this.vao.cards[lod] = { ...this._vao([{ loc: 0, size: 3, stride: 20, offset: 0 }, { loc: 1, size: 2, stride: 20, offset: 12 }], c.verts, c.idx), indexCount: c.indexCount, tris: c.tris };
     }
+
+    // Башня (js/tower-data.js): pos3 + nrm3 + uv2 + mat1 в одном буфере, вершины подряд (drawArrays).
+    const tw = global.WHEAT_TOWER;
+    if (tw) {
+      const n = tw.pos.length / 3, arr = new Float32Array(n * 9);
+      for (let i = 0; i < n; i++) {
+        const o = i * 9, p3 = i * 3, p2 = i * 2;
+        arr[o] = tw.pos[p3]; arr[o + 1] = tw.pos[p3 + 1]; arr[o + 2] = tw.pos[p3 + 2];
+        arr[o + 3] = tw.nrm[p3]; arr[o + 4] = tw.nrm[p3 + 1]; arr[o + 5] = tw.nrm[p3 + 2];
+        arr[o + 6] = tw.uv[p2]; arr[o + 7] = tw.uv[p2 + 1]; arr[o + 8] = tw.mat[i];
+      }
+      this.vao.tower = this._vao([
+        { loc: 0, size: 3, stride: 36, offset: 0 }, { loc: 1, size: 3, stride: 36, offset: 12 },
+        { loc: 2, size: 2, stride: 36, offset: 24 }, { loc: 3, size: 1, stride: 36, offset: 32 }
+      ], arr, null);
+      this.towerVerts = n;
+    }
   };
 
   Renderer.prototype._texture2D = function (source, opts) {
@@ -310,8 +386,9 @@
       gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
       gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
     }
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    const wrap = opts && opts.repeat ? gl.REPEAT : gl.CLAMP_TO_EDGE;
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, wrap);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, wrap);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     gl.generateMipmap(gl.TEXTURE_2D);
@@ -324,8 +401,9 @@
 
   Renderer.prototype._initTextures = function () {
     const gl = this.gl;
-    this.tex.cardNear = this._texture2D(drawWheatCard(512, false), { premultiply: true });
-    this.tex.cardFar = this._texture2D(drawWheatCard(128, true), { premultiply: true });
+    this.tex.cardNear = this._texture2D(drawWheatCard(512, false, 1.70), { premultiply: true });
+    this.tex.cardFar = this._texture2D(drawWheatCard(128, true, 1.70), { premultiply: true });
+    this.tex.stone = this._texture2D(drawStoneTexture(512), { repeat: true });
     // Шесть силуэтов «прохожего» из js/silhouettes.js: чёрные фигуры с альфа-каналом.
     // Пока картинка грузится, на текстуре прозрачный 1×1 пиксель.
     this.tex.figures = []; this.figAspect = [];
@@ -459,6 +537,15 @@
     const gl = this.gl; gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(gl.TEXTURE_2D, tex);
   };
 
+  // Проекция мировой точки в UV экрана (0..1) по матрице view-projection; null, если точка позади камеры.
+  function projUV(m, p) {
+    const x = m[0] * p[0] + m[4] * p[1] + m[8] * p[2] + m[12];
+    const y = m[1] * p[0] + m[5] * p[1] + m[9] * p[2] + m[13];
+    const w = m[3] * p[0] + m[7] * p[1] + m[11] * p[2] + m[15];
+    if (w <= 1e-4) return null;
+    return [x / w * 0.5 + 0.5, y / w * 0.5 + 0.5];
+  }
+
   Renderer.prototype.render = function (F) {
     const gl = this.gl, q = F.quality, cam = F.cam, L = F.light, Wx = F.weather;
     const scene = this.targets.scene, bloomA = this.targets.bloomA, bloomB = this.targets.bloomB;
@@ -468,6 +555,35 @@
     const time = F.time;
     const cloudCover = M.clamp(1 - (Wx.cloud - 0.25) / 0.35, 0, 1);
     const cloudShadow = 0.5;
+
+    // Свет бойницы башни: мировая точка огня и его сила (днём почти 0, ночью ~1). Общий для камня,
+    // ореола и тёплых бликов на колосьях в стороне башни.
+    let glowPos = [0, 0, 0], glowK = 0;
+    if (global.WHEAT_TOWER) {
+      const tw = global.WHEAT_TOWER, ty = W.World.height(tw.x, tw.z) - 0.45, wr = tw.winR * 1.07;
+      glowPos = [tw.x + Math.cos(tw.winA) * wr, ty + tw.winZ, tw.z - Math.sin(tw.winA) * wr];
+      const gf = 0.86 + 0.10 * Math.sin(time * 6.7 + 1.1) * Math.sin(time * 2.9 + 0.4) + 0.05 * Math.sin(time * 11.3 + 0.3) + 0.03 * Math.sin(time * 19.0 + 2.2);
+      glowK = (0.04 + 1.0 * L.nightK) * gf;
+    }
+
+    // Моушен-блюр: сдвиг UV от поворота камеры (проекция дальней точки) + параллакс от шага/подъёма
+    // (боковое и вертикальное смещение камеры, движение вперёд даёт радиальный смаз к краям экрана).
+    let mbx = 0, mby = 0, mbz = 0;
+    if (this.prevEye) {
+      const pA = [this.prevEye[0] + this.prevFwd[0] * 5000, this.prevEye[1] + this.prevFwd[1] * 5000, this.prevEye[2] + this.prevFwd[2] * 5000];
+      const a = projUV(this.prevVP, pA), b = projUV(cam.vp, pA);
+      if (a && b) { mbx = b[0] - a[0]; mby = b[1] - a[1]; }
+      const dx = F.eye[0] - this.prevEye[0], dy = F.eye[1] - this.prevEye[1], dz = F.eye[2] - this.prevEye[2];
+      const rd = dx * cam.right[0] + dy * cam.right[1] + dz * cam.right[2];
+      const ud = dx * cam.up[0] + dy * cam.up[1] + dz * cam.up[2];
+      const fd = dx * cam.forward[0] + dy * cam.forward[1] + dz * cam.forward[2];
+      mbx -= 0.5 * rd / (9.0 * cam.tanHalf * cam.aspect);
+      mby -= 0.5 * ud / (9.0 * cam.tanHalf);
+      mbz = M.clamp(0.55 * fd / 9.0, -0.03, 0.05);
+      const ml = Math.hypot(mbx, mby);
+      if (ml < 0.0004) { mbx = 0; mby = 0; } else if (ml > 0.05) { mbx *= 0.05 / ml; mby *= 0.05 / ml; }
+    }
+    this.prevEye = F.eye.slice(); this.prevFwd = cam.forward.slice(); this.prevVP = new Float32Array(cam.vp);
 
     // ---------- 0. Тени ----------
     let shadowOn = 0, shadowVP = null;
@@ -545,6 +661,7 @@
     u.m4('uVP', cam.vp); u.v3('uCam', F.eye); u.f('uTime', time); u.v4('uWind', wind);
     u.v3('uLightDir', L.lightDir); u.v3('uLightCol', L.lightCol); u.v3('uAmbTop', L.ambTop); u.v3('uAmbBot', L.ambBot);
     u.v3('uFogColor', L.fogColor); u.f('uFogDensity', L.fogDensity); u.f('uWetness', L.wetness); u.f('uFlash', L.flash);
+    u.v4('uGlow', glowPos[0], glowPos[1], glowPos[2], glowK);
     u.m4('uShadowVP', shadowVP || mat4.identity(new Float32Array(16))); u.f('uShadowOn', shadowOn); u.f('uShadowTexel', 1 / (sh ? sh.size : 1024));
     u.f('uCloudCover', cloudCover); u.f('uCloudShadow', cloudShadow);
     u.tex('uShadowMap', 4); u.tex('uTrample', 5); u.f('uTrampleSize', F.trampleTile);
@@ -562,6 +679,7 @@
     u.m4('uVP', cam.vp); u.v3('uCam', F.eye); u.f('uTime', time); u.v4('uWind', wind);
     u.v3('uLightDir', L.lightDir); u.v3('uLightCol', L.lightCol); u.v3('uAmbTop', L.ambTop); u.v3('uAmbBot', L.ambBot);
     u.v3('uFogColor', L.fogColor); u.f('uFogDensity', L.fogDensity); u.f('uFlash', L.flash);
+    u.v4('uGlow', glowPos[0], glowPos[1], glowPos[2], glowK);
     u.m4('uShadowVP', shadowVP || mat4.identity(new Float32Array(16))); u.f('uShadowOn', shadowOn); u.f('uShadowTexel', 1 / (sh ? sh.size : 1024));
     u.f('uCloudCover', cloudCover); u.f('uCloudShadow', cloudShadow);
     u.tex('uShadowMap', 4); u.tex('uTrample', 5); u.f('uTrampleSize', F.trampleTile); u.tex('uCardTex', 0);
@@ -578,6 +696,51 @@
       stats.drawCalls++; stats.instances += n.count; stats.triangles += n.count * c.tris;
     }
     gl.bindVertexArray(null);
+
+    // Каменная башня-ориентир вдали: одна отрисовка (~2 тыс. треугольников), отсечение по пирамиде видимости.
+    if (this.vao.tower && global.WHEAT_TOWER) {
+      const tw = global.WHEAT_TOWER, ty = W.World.height(tw.x, tw.z) - 0.45;
+      const tf = M.frustumFromVP(cam.vp);
+      if (M.aabbInFrustum(tf, tw.x - 4.6, ty, tw.z - 4.6, tw.x + 4.6, ty + 23.6, tw.z + 4.6)) {
+        // Точка света в бойнице (чуть перед стеной, на радиусе окна).
+        const gx = glowPos[0], gy = glowPos[1], gz = glowPos[2];
+        p = this.prog.tower; u = p.set; gl.useProgram(p.p);
+        u.m4('uVP', cam.vp); u.v3('uCam', F.eye); u.v3('uTowerPos', [tw.x, ty, tw.z]); u.v3('uGlowPos', [gx, gy, gz]);
+        u.v3('uLightDir', L.lightDir); u.v3('uLightCol', L.lightCol); u.v3('uAmbTop', L.ambTop); u.v3('uAmbBot', L.ambBot);
+        u.v3('uFogColor', L.fogColor); u.f('uFogDensity', L.fogDensity); u.f('uTime', time); u.v4('uWind', wind);
+        u.f('uCloudCover', cloudCover); u.f('uCloudShadow', cloudShadow); u.f('uFlash', L.flash); u.f('uNightK', L.nightK);
+        u.f('uWinA', tw.winA); u.f('uWinZ', tw.winZ); u.f('uWinR', tw.winR);
+        u.tex('uStoneTex', 0); this._bindTex(0, this.tex.stone);
+        gl.bindVertexArray(this.vao.tower.vao);
+        gl.drawArrays(gl.TRIANGLES, 0, this.towerVerts);
+        gl.bindVertexArray(null);
+        stats.drawCalls += 1; stats.triangles += this.towerVerts / 3;
+
+        // Ореол бойницы: вблизи — вытянутый по вертикали (под форму прорези), вдали (от ~60 до 190 м)
+        // плавно превращается в круглый источник света: размеры по осям уравниваются,
+        // форма становится изометричной, чтобы издалека огонь не выглядел прямоугольным столбиком.
+        const gd = Math.hypot(F.eye[0] - gx, F.eye[1] - gy, F.eye[2] - gz);
+        const gfog = Math.exp(-Math.pow(gd * L.fogDensity, 1.3));
+        const gflick = 0.86 + 0.10 * Math.sin(time * 6.7 + 1.1) * Math.sin(time * 2.9 + 0.4) + 0.05 * Math.sin(time * 11.3 + 0.3) + 0.03 * Math.sin(time * 19.0 + 2.2);
+        const nearK = Math.min(1, Math.max(0, (gd - 14) / 90)); // 0 вплотную, 1 вдали
+        const farK = Math.min(1, Math.max(0, (gd - 60) / 130));  // 0 вблизи, 1 с ~190 м
+        const glowA = Math.min(1.6, (0.03 + 1.05 * L.nightK) * gflick * gfog * (0.30 + 0.70 * nearK));
+        if (glowA > 0.01) {
+          const gr = 1.2 + gd * 0.024; // радиус квадрата ореола вдали (лучи занимают ~2 gr)
+          const gw = (0.40 + gd * 0.0075) * (1 - farK) + gr * farK;
+          const gh = (1.30 + gd * 0.0125) * (1 - farK) + gr * farK;
+          const pg = this.prog.towerGlow, ug = pg.set; gl.useProgram(pg.p);
+          ug.m4('uVP', cam.vp); ug.v3('uCam', F.eye); ug.v3('uGlowPos', [gx, gy, gz]); ug.v2('uGlowSize', gw, gh);
+          ug.f('uGlowAlpha', glowA); ug.f('uRound', farK);
+          gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE); gl.depthMask(false);
+          gl.bindVertexArray(this.vao.rain.vao);
+          gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+          gl.bindVertexArray(null);
+          stats.drawCalls += 1; stats.triangles += 2;
+          gl.depthMask(true); gl.disable(gl.BLEND);
+        }
+      }
+    }
 
     // Тёмный силуэт человека вдали (редкий «прохожий»): за пшеницей по глубине, но перед дождём.
     if (F.figure && this.tex.figures.length) {
@@ -634,6 +797,7 @@
     p = this.prog.final; u = p.set; gl.useProgram(p.p);
     this._bindTex(0, scene.tex); this._bindTex(1, bloomA.tex); u.tex('uScene', 0); u.tex('uBloom', 1);
     u.v2('uTexel', 1 / w, 1 / h); u.f('uTime', time); u.f('uBloomStr', q.bloom ? 0.85 : 0.0); u.f('uExposure', 0.96);
+    u.v2('uBlur', mbx, mby); u.f('uBlurZoom', mbz);
     u.f('uFxaa', q.fxaa ? 1 : 0); u.f('uContrast', 1.11); u.f('uSat', 1.16); u.f('uVig', 0.30); u.f('uGrain', 0.012);
     gl.bindVertexArray(this.vao.full.vao); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     gl.bindVertexArray(null);
