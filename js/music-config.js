@@ -7,5 +7,6 @@
    ];
    Оставить пустым — играет оригинальная встроенная эмбиент-тема. */
 window.WHEAT_MUSIC_TRACKS = [
+  { title: "Oxygène", src: "assets/music/oxygene.mp3" },
   { title: "Dreiton", src: "assets/music/dreiton.mp3" }
 ];

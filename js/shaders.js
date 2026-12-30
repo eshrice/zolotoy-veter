@@ -818,7 +818,8 @@ uniform float uFigAlpha;
 void main(){
   float a = texture(uFigTex, vec2(vUV.x, 1.0 - vUV.y)).a * uFigAlpha;
   if (a < 0.02) discard;
-  vec3 col = mix(vec3(0.016, 0.014, 0.020), uFogColor, vFog);
+  // Туман приглушает силуэт лишь частично, чтобы в дымке и дожде он оставался различимым.
+  vec3 col = mix(vec3(0.014, 0.012, 0.018), uFogColor, min(vFog * 0.7, 0.8));
   fragColor = vec4(col, a);
 }
 `;
@@ -979,55 +980,58 @@ void main(){
                  + vec3(0.95, 0.38, 0.12) * haze * 0.10;
 
     // ---- Дальний огонёк: тёплый фонарь, увиденный сквозь ночную дымку и оптику ----
-    // Форма не идеально круговая: радиус слегка «дышит» по углу (медленные несимметричные лепестки),
-    // лучи разной длины и наклона, без зеркальной симметрии; яркость колышется еле заметно.
-    // От поворота камеры свечение зависит как у настоящей оптики: когда огонёк уходит от центра кадра,
-    // ореол «косит» (смещается и вытягивается в сторону от центра), лучи поворачиваются и удлиняются,
-    // а лепестки перестраиваются вслед за поворотом взгляда.
+    // От поворота камеры свечение заметно перестраивается, как блик в настоящем объективе:
+    //  • чем дальше огонёк от центра кадра, тем сильнее «косит» и вытягивается вдоль радиуса ореол,
+    //  • лучи доворачиваются, удлиняются и ярчают у края кадра,
+    //  • лепестки формы следуют за поворотом взгляда, а ядро остаётся точно на бойнице.
     vec2 off = clamp(uLightOff, vec2(-1.8), vec2(1.8));
     float offLen = length(off);
-    vec2 p = vUV - off * (0.030 + 0.045 * offLen);
-    float xr = p.x, yr = p.y;
-    float ang = atan(yr, xr);
+    vec2 ro = offLen > 1e-3 ? off / offLen : vec2(0.0, 0.0);
+    vec2 rp = vec2(-ro.y, ro.x);
+    // Смещение и растяжение ореола вдоль направления от центра кадра.
+    vec2 p = vUV - off * (0.070 + 0.100 * offLen);
+    float alongR = dot(p, ro), acrossR = dot(p, rp);
+    vec2 pStretch = ro * (alongR * (1.0 - 0.26 * min(offLen, 1.7))) + rp * acrossR;
+    float ang = atan(pStretch.y, pStretch.x);
     float t = uTime;
-    float ph = uCamTurn * 1.35;
+    float ph = uCamTurn * 1.9;
     float lobes = sin(ang * 2.0 + 0.9 + ph + t * 0.09) * 0.55
                 + sin(ang * 3.0 - 0.6 - ph * 0.8 - t * 0.06) * 0.30
                 + sin(ang * 5.0 + 1.7 + ph * 0.6 + t * 0.04) * 0.15;
-    float rr = length(p) * (1.0 + 0.10 * length(p) * lobes);
+    float rr = length(pStretch) * (1.0 + 0.10 * length(pStretch) * lobes);
     float r2 = rr * rr;
+    float rc2 = dot(vUV, vUV); // ядро и ближний венчик — строго на месте огня
 
     vec3 cHot   = vec3(1.00, 0.90, 0.66);
     vec3 cGold  = vec3(1.00, 0.65, 0.26);
     vec3 cAmber = vec3(0.95, 0.41, 0.12);
 
-    float coreF = exp(-r2 * 130.0);
-    float innerF = exp(-r2 * 30.0);
-    // Мягкий хвост с плавным, но достаточно быстрым затуханием: ореол растворяется в воздухе,
-    // не доходя до края квада (никакого обрезанного контура).
+    float coreF = exp(-rc2 * 130.0);
+    float innerF = exp(-rc2 * 30.0);
+    // Мягкий хвост, растворяющийся в воздухе до края квада (никакого обрезанного контура).
     float haloF = exp(-pow(r2 * 9.0, 0.80));
 
-    // Три непохожих луча: основной почти горизонтальный, второй наклонён и короче, третий — слабый наискось.
-    // Углы и длина медленно плавают, чтобы «звезда» не выглядела штампом; при повороте камеры вся
-    // картина лучей слегка доворачивается и вытягивается (как блик в реальном объективе).
-    float turnR = 0.40 * off.x + 0.26 * off.y;
-    float grow = 1.0 + 0.20 * offLen;
+    // Три непохожих луча; при повороте камеры картина лучей доворачивается, удлиняется и ярчает.
+    vec2 pRay = vUV - off * (0.030 + 0.040 * offLen);
+    float turnR = 1.05 * off.x + 0.65 * off.y;
+    float grow = 1.0 + 0.50 * offLen;
     float a1 = 0.09 + 0.045 * sin(t * 0.21 + 0.4) + turnR;
     float a2 = 1.27 + 0.055 * sin(t * 0.17 + 2.1) + turnR * 0.8;
     float a3 = -0.62 + 0.06 * sin(t * 0.13 + 4.0) + turnR * 1.15;
-    float ray1 = ray(p, a1, 260.0, 2.35, 3.20, min(0.93, 0.80 * grow), min(0.93, 0.58 * grow));
-    float ray2 = ray(p, a2, 420.0, 3.10, 2.55, min(0.93, 0.55 * grow), min(0.93, 0.72 * grow));
-    float ray3 = ray(p, a3, 460.0, 3.90, 3.40, min(0.93, 0.46 * grow), min(0.93, 0.42 * grow));
-    float soft1 = ray(p, a1, 26.0, 2.60, 3.20, min(0.95, 0.86 * grow), min(0.95, 0.70 * grow));
-    float soft2 = ray(p, a2, 46.0, 3.20, 2.80, min(0.95, 0.70 * grow), min(0.95, 0.82 * grow));
+    float ray1 = ray(pRay, a1, 260.0, 2.35, 3.20, min(0.93, 0.80 * grow), min(0.93, 0.58 * grow));
+    float ray2 = ray(pRay, a2, 420.0, 3.10, 2.55, min(0.93, 0.55 * grow), min(0.93, 0.72 * grow));
+    float ray3 = ray(pRay, a3, 460.0, 3.90, 3.40, min(0.93, 0.46 * grow), min(0.93, 0.42 * grow));
+    float soft1 = ray(pRay, a1, 26.0, 2.60, 3.20, min(0.95, 0.86 * grow), min(0.95, 0.70 * grow));
+    float soft2 = ray(pRay, a2, 46.0, 3.20, 2.80, min(0.95, 0.70 * grow), min(0.95, 0.82 * grow));
 
-    float brightness = 1.0 + 0.028 * sin(t * 1.6 + 0.3) + 0.016 * sin(t * 3.1 + 2.0);
-    float rayDrift = (1.0 + 0.07 * sin(t * 0.83 + 1.3)) * (0.86 + 0.30 * offLen);
+    // Живое пламя: неровное, но не «мигающая лампочка» — несколько несоизмеримых частот.
+    float brightness = 1.0 + 0.050 * sin(t * 4.1 + 0.3) * sin(t * 1.7 + 0.9) + 0.030 * sin(t * 7.3 + 2.0) + 0.016 * sin(t * 11.1 + 0.7);
+    float rayDrift = (1.0 + 0.07 * sin(t * 0.83 + 1.3)) * (0.55 + 0.55 * min(offLen, 1.6));
 
     vec3 roundCol = cHot * (coreF * 4.2 + innerF * 0.36 + (ray1 * 0.50 + ray2 * 0.30 + ray3 * 0.13) * rayDrift)
-                  + cGold * (innerF * 0.72 + haloF * 0.52 + (soft1 * 0.08 + soft2 * 0.055) * (0.9 + 0.2 * offLen))
+                  + cGold * (innerF * 0.72 + haloF * 0.52 + (soft1 * 0.08 + soft2 * 0.055) * (0.7 + 0.45 * min(offLen, 1.6)))
                   + cAmber * (haloF * 0.46);
-    roundCol *= brightness;
+    roundCol *= brightness * (0.92 + 0.16 * min(offLen, 1.6));
 
     // Оконное затухание: всё гарантированно становится нулём задолго до края квада.
     float winEdge = 1.0 - smoothstep(0.60, 0.96, r);
@@ -1075,27 +1079,49 @@ out vec4 fragColor;
 uniform sampler2D uScene;
 uniform sampler2D uBloom;
 uniform vec2 uTexel;
-uniform vec2 uBlur;      // смаз в центре экрана (сдвиг UV от поворота/шага камеры)
+uniform vec2 uBlur;      // смаз от шага/подъёма камеры (перенос), UV
 uniform float uBlurZoom; // радиальный смаз от движения вперёд/назад
+uniform vec3 uCamFwd, uCamRight, uCamUp;     // текущий базис камеры
+uniform vec3 uPrevFwd, uPrevRight, uPrevUp;  // сглаженный «предыдущий» базис для перепроекции лучей
+uniform vec2 uTan;       // (tanHalf*aspect, tanHalf) текущей камеры
+uniform vec2 uPrevTan;
+uniform vec2 uFlarePos;  // экранная позиция огонька башни (uv), для блика-«призрака» объектива
+uniform float uFlareK;   // сила блика: растёт, когда огонёк уходит от центра кадра
 uniform float uTime, uBloomStr, uExposure, uFxaa, uContrast, uSat, uVig, uGrain;
 float luma(vec3 c){ return dot(c, vec3(0.299, 0.587, 0.114)); }
 vec3 aces(vec3 x){ return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0); }
 void main(){
   vec2 uv = vUV;
-  // Моушен-блюр камеры: 5 отсчётов сцены вдоль вектора движения пикселя (постоянная + радиальная часть).
-  vec2 bv = uBlur + (uv - 0.5) * uBlurZoom;
+  // Моушен-блюр камеры (перепроекционный, как в Genshin Impact и других ААА-играх): луч каждого пикселя текущего кадра
+  // переводится в сглаженный «предыдущий» базис камеры — разница UV и есть вектор смаза этого пикселя.
+  // Поэтому при повороте края кадра смазываются сильнее центра, а смаз плавно разгоняется и затухает.
+  vec2 ndc = uv * 2.0 - 1.0;
+  vec3 rd = normalize(uCamFwd + uCamRight * (ndc.x * uTan.x) + uCamUp * (ndc.y * uTan.y));
+  float pz = max(dot(rd, uPrevFwd), 0.05);
+  vec2 uvPrev = vec2(0.5 + 0.5 * dot(rd, uPrevRight) / (pz * uPrevTan.x),
+                     0.5 + 0.5 * dot(rd, uPrevUp) / (pz * uPrevTan.y));
+  vec2 bv = (uvPrev - uv) + uBlur + (uv - 0.5) * uBlurZoom;
   float bl = length(bv);
-  if (bl > 0.055) bv *= 0.055 / bl;
+  // Мягкое насыщение: слабое движение почти не размывает, сильное плавно упирается в предел (без обрыва).
+  if (bl > 1e-5) bv *= 1.0 / (1.0 + bl * 60.0);
+  bl = length(bv);
   vec3 rgbM;
-  if (length(bv) > 0.0006) {
-    rgbM  = texture(uScene, uv - bv).rgb * 0.14
-          + texture(uScene, uv - bv * 0.5).rgb * 0.21
-          + texture(uScene, uv).rgb * 0.30
-          + texture(uScene, uv + bv * 0.5).rgb * 0.21
-          + texture(uScene, uv + bv).rgb * 0.14;
+  if (bl > 0.00035) {
+    // 9 отсчётов вдоль вектора смаза с межпиксельным дизерингом — без ступенек на плавных градиентах.
+    float j = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+    vec3 sum = vec3(0.0); float wsum = 0.0;
+    for (int i = 0; i < 9; i++) {
+      float t = (float(i) + j) / 8.0 - 0.5;
+      float w = exp(-t * t * 5.5);
+      sum += texture(uScene, clamp(uv + bv * t, vec2(0.0005), vec2(0.9995))).rgb * w;
+      wsum += w;
+    }
+    rgbM = sum / wsum;
   } else rgbM = texture(uScene, uv).rgb;
   vec3 col = rgbM;
-  if (uFxaa > 0.5) {
+  // FXAA берёт пиксели из неразмытой сцены и на контрастных краях (трава, горизонт) возвращал резкость,
+  // «съедая» смаз. Поэтому при активном моушен-блюре FXAA отключается, а в покое работает как раньше.
+  if (uFxaa > 0.5 && bl < 0.00035) {
     vec3 rgbNW = texture(uScene, uv + vec2(-1.0, -1.0) * uTexel).rgb;
     vec3 rgbNE = texture(uScene, uv + vec2( 1.0, -1.0) * uTexel).rgb;
     vec3 rgbSW = texture(uScene, uv + vec2(-1.0,  1.0) * uTexel).rgb;
@@ -1113,6 +1139,16 @@ void main(){
     col = (lB < lMin || lB > lMax) ? rgbA : rgbB;
   }
   col += texture(uBloom, uv).rgb * uBloomStr;
+  // Блик-«призрак» объектива: слабое тёплое отражение с противоположной стороны кадра. Появляется,
+  // когда огонёк смещается от центра взглядом, и ползёт по экрану навстречу повороту камеры.
+  if (uFlareK > 0.001) {
+    vec2 g = 0.5 - (uFlarePos - 0.5) * 1.5;
+    vec2 fd = vUV - g;
+    fd.x *= uTexel.y / uTexel.x;
+    float fgr = dot(fd, fd) * 150.0 + 0.0001;
+    float ghost = exp(-fgr * 1.1) * 0.55 + exp(-fgr * 5.0) * 0.45;
+    col += vec3(1.0, 0.58, 0.26) * ghost * uFlareK * 0.30;
+  }
   col = aces(col * uExposure);
   col = (col - 0.5) * uContrast + 0.5;
   float l = luma(col);

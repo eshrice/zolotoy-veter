@@ -33,7 +33,9 @@
     this.nodes = {};
     this.noiseBuf = null;
     this.genTimer = null; this.genNext = 0; this.chordIdx = 0; this.mood = 0;
+    // Плейлист: файлы (externalTracks) + при includeGen в конец добавлена встроенная генеративная тема.
     this.externalTracks = []; this.externalIdx = 0; this.externalOn = false;
+    this.includeGen = false; this.externalStarted = false;
     this.audioEl = null; this.mediaSrc = null;
     this.onTrack = null;
   }
@@ -273,7 +275,7 @@
       const ctx = this.ctx, a = new Audio('assets/whistle.mp3'); a.preload = 'auto';
       const src = ctx.createMediaElementSource(a);
       const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 4200; lp.Q.value = 0.4;
-      const g = ctx.createGain(); g.gain.value = 0.55;
+      const g = ctx.createGain(); g.gain.value = 0.24;
       src.connect(lp); lp.connect(g);
       if (ctx.createStereoPanner) { const p = ctx.createStereoPanner(); g.connect(p); p.connect(this.sfxBus); this.whistlePan = p; }
       else g.connect(this.sfxBus);
@@ -284,9 +286,10 @@
   AudioEngine.prototype.whistle = function (pan) {
     const a = this.whistleEl;
     if (!a || !this.ctx) return;
-    if (this.whistlePan) this.whistlePan.pan.value = clamp(pan || 0, -1, 1);
-    // В дождь и грозу свист тонет в шуме.
-    this.whistleGain.gain.value = 0.55 * (1 - clamp((this.wx.rain || 0) * 0.5, 0, 0.45));
+    // Панорама: резко в сторону силуэта, но не в самый край (иначе в наушниках «дёргает»).
+    if (this.whistlePan) this.whistlePan.pan.value = clamp((pan || 0) * 0.85, -0.9, 0.9);
+    // Тихий, словно из глубины поля; в дождь и грозу тонет в шуме.
+    this.whistleGain.gain.value = 0.24 * (1 - clamp((this.wx.rain || 0) * 0.5, 0, 0.45));
     try { a.currentTime = 0; const p = a.play(); if (p && p.catch) p.catch(() => {}); } catch (e) { /* noop */ }
   };
 
@@ -402,9 +405,15 @@
     this._burst({ type: 'bandpass', freq: Math.min(5200, 1400 + f * 2.2), q: 1.2, gain: vel * 0.16, dur: 0.045, attack: 0.002, when: t, pan, dest: N.reverbSend });
   };
 
-  // ---------- Внешний плейлист ----------
+  // ---------- Плейлист: файлы + (опционально) встроенная тема следующим треком ----------
+  AudioEngine.prototype._slotCount = function () {
+    return this.externalTracks.length + (this.includeGen && this.externalTracks.length ? 1 : 0);
+  };
+
+  // Свои файлы пользователя заменяют весь плейлист (встроенная тема в него не подмешивается).
   AudioEngine.prototype.setExternalTracks = function (tracks, play) {
     this.externalTracks = tracks || [];
+    this.includeGen = false; this.externalIdx = 0; this.externalStarted = false;
     if (!this.ctx) return;
     if (!this.externalTracks.length) { this.stopExternal(); return; }
     if (play !== false) this.playExternal(0);
@@ -415,7 +424,7 @@
     const a = new Audio(); a.preload = 'auto'; a.volume = 1.0;
     a.addEventListener('ended', () => {
       if (!this.externalOn) return;
-      this.playExternal((this.externalIdx + 1) % this.externalTracks.length);
+      this.playExternal(this.externalIdx + 1); // после файла — следующий слот (включая встроенную тему)
     });
     a.addEventListener('error', () => {
       if (this.onTrack) this.onTrack({ title: 'Не удалось загрузить файл', error: true });
@@ -426,18 +435,20 @@
 
   AudioEngine.prototype.playExternal = function (index) {
     if (!this.externalTracks.length || !this.ctx) return;
+    const n = this._slotCount();
+    this.externalIdx = ((index % n) + n) % n;
+    this.externalStarted = true;
+    if (this.externalIdx >= this.externalTracks.length) { this.stopExternal(); return; } // слот встроенной темы
     this._ensureAudioEl();
-    this.externalIdx = ((index % this.externalTracks.length) + this.externalTracks.length) % this.externalTracks.length;
     const tr = this.externalTracks[this.externalIdx];
     this.externalOn = true;
     const t = this.ctx.currentTime;
     this.nodes.genOut.gain.cancelScheduledValues(t); this.nodes.genOut.gain.setTargetAtTime(0.0001, t, 0.25);
-    if (!this.mediaSrc) this.audioEl.src = tr.src;
-    else this.audioEl.src = tr.src;
+    this.audioEl.src = tr.src;
     this.audioEl.load();
     const p = this.audioEl.play();
     if (p && p.catch) p.catch(() => { if (this.onTrack) this.onTrack({ title: 'Нажмите ещё раз для воспроизведения', error: true }); });
-    if (this.onTrack) this.onTrack({ title: tr.title || 'Без названия', index: this.externalIdx, total: this.externalTracks.length, external: true });
+    if (this.onTrack) this.onTrack({ title: tr.title || 'Без названия', index: this.externalIdx, total: n, external: true });
   };
 
   AudioEngine.prototype.stopExternal = function () {
@@ -446,11 +457,15 @@
     if (this.ctx) {
       const t = this.ctx.currentTime;
       this.nodes.genOut.gain.cancelScheduledValues(t); this.nodes.genOut.gain.setTargetAtTime(1.0, t, 0.35);
+      // Встроенная тема начинает цикл заново с самого начала.
+      this.chordIdx = 0; this.mood = 0; this.genNext = t + 0.08;
     }
-    if (this.onTrack) this.onTrack({ title: 'Золотой ветер — встроенная тема', external: false });
+    const total = this._slotCount();
+    if (this.onTrack) this.onTrack({ title: 'Золотой ветер — встроенная тема', external: false, index: this.externalIdx, total });
   };
 
-  // Клавиша M / кнопки в настройках: следующий внешний трек, а без плейлиста — смена настроения встроенной темы.
+  // Клавиша M / кнопки в настройках: следующий слот плейлиста (файл ↔ встроенная тема),
+  // а без плейлиста — смена настроения встроенной темы.
   AudioEngine.prototype.nextTrack = function (dir) {
     const d = dir || 1;
     if (this.externalTracks.length) { this.playExternal(this.externalIdx + d); return; }
@@ -458,6 +473,19 @@
     this.chordIdx = 0;
     if (this.ctx) this.genNext = this.ctx.currentTime + 0.05;
     if (this.onTrack) this.onTrack({ title: 'Золотой ветер — ' + MOODS[this.mood].name, external: false });
+  };
+
+  // Перемотка файлового трека (встроенная тема — бесконечный поток, её не перемотать).
+  AudioEngine.prototype.getSeek = function () {
+    const a = this.audioEl;
+    if (!this.externalOn || !a || !isFinite(a.duration) || a.duration <= 0) return { seekable: false, t: 0, dur: 0 };
+    return { seekable: true, t: a.currentTime || 0, dur: a.duration };
+  };
+
+  AudioEngine.prototype.seek = function (sec) {
+    const a = this.audioEl;
+    if (!this.externalOn || !a || !isFinite(a.duration) || a.duration <= 0) return;
+    a.currentTime = Math.max(0, Math.min(a.duration - 0.2, sec));
   };
 
   W.AudioEngine = AudioEngine;

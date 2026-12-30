@@ -32,16 +32,17 @@
     weatherTarget: World.WEATHER.clear,
     weather: World.newWeatherState('clear'),
     autoWeatherIdx: 0, autoWeatherTimer: 46,
-    yaw: 0.98, pitch: 0.015,
+    yaw: 0.98, pitch: 0.015, // цель взгляда (мышь)
+    camYaw: 0.98, camPitch: 0.015, // фактический взгляд камеры — плавно догоняет цель
     x: 0, z: 0, vx: 0, vz: 0,
     stepAccum: 0, stepSide: 1,
     time: 0, hintTimer: 0,
     flash: 0, nextLightning: 3.5, pulseT: 0, pulseV: 0,
-    fig: { state: 'hidden', timer: 60, t: 0, x: 0, z: 0, variant: 0, approach: 0 },
+    fig: { state: 'hidden', timer: 60, t: 0, x: 0, z: 0, variant: 0, approach: 0, spot: 0 },
     whistleCd: 0, // свист со стороны силуэта — не чаще раза в 2 минуты
     ghostTimer: 100, // чужие шаги где-то рядом — случайно раз в ~2 минуты
     sensitivity: clamp((saved.sensitivity == null ? 100 : saved.sensitivity) / 100, 0.4, 2.4),
-    fps: 60, frameMs: 16, resScale: 1, loadScale: 1, adaptTimer: 3,
+    fps: 60, frameMs: 16, cpuMs: 0, resScale: 1, loadScale: 1, adaptTimer: 3,
     nodes: null, nodeStats: null, renderStats: null, light: null,
     settingsOpen: false, debugOn: false, locked: false, lockPending: false,
     save() {
@@ -86,14 +87,17 @@
   audio.onTrack = (info) => {
     if (info.title) trackTitleEl.textContent = info.title;
     if (info.error) trackStatusEl.textContent = 'не удалось воспроизвести файл';
-    else if (info.external) trackStatusEl.textContent = 'ваш трек ' + ((info.index || 0) + 1) + ' из ' + (info.total || 1);
+    else if (info.external) trackStatusEl.textContent = 'трек ' + ((info.index || 0) + 1) + ' из ' + (info.total || 1);
+    else if (info.total > 1) trackStatusEl.textContent = 'встроенная тема · трек ' + ((info.index || 0) + 1) + ' из ' + info.total;
     else trackStatusEl.textContent = 'оригинальная генеративная эмбиент-тема';
+    updateSeekUi();
   };
 
   const manifest = (Array.isArray(global.WHEAT_MUSIC_TRACKS) ? global.WHEAT_MUSIC_TRACKS : [])
     .filter((t) => t && typeof t.src === 'string' && t.src)
     .map((t) => ({ title: t.title || String(t.src).split('/').pop().replace(/\.[^.]+$/, ''), src: t.src }));
-  if (manifest.length) audio.externalTracks = manifest.slice();
+  // Треки из music-config идут по списку, а следом (как следующий трек плейлиста) — встроенная тема.
+  if (manifest.length) { audio.externalTracks = manifest.slice(); audio.includeGen = true; }
 
   // Первый жест на странице тихо запускает звук (в меню музыка приглушена).
   const unlockOnce = () => { audio.unlock(); };
@@ -107,7 +111,8 @@
     if (!S.debugOn || !S.renderStats || !S.nodeStats) return;
     const r = S.renderStats, n = S.nodeStats, dayT = World.dayTFromCycle(S.cycleTime);
     debugEl.textContent = [
-      'FPS ' + S.fps.toFixed(0) + '  кадр ' + S.frameMs.toFixed(1) + ' мс  ' + quality().name + '  ' + r.width + '×' + r.height + (r.hdr ? ' HDR' : ' LDR'),
+      'FPS ' + S.fps.toFixed(0) + ' (потолок ' + FPS_CAP + ')  кадр ' + S.frameMs.toFixed(1) + ' мс  ' + quality().name + '  ' + r.width + '×' + r.height + (r.hdr ? ' HDR' : ' LDR'),
+      'GPU ' + renderer.gpu + (renderer.gpuSoft ? '  (ПРОГРАММНЫЙ РЕНДЕР — включите аппаратное ускорение!)' : '  (WebGL2, аппаратный)') + '  JS/кадр ' + ((r.cpuMs || 0).toFixed(2)) + ' мс',
       'время ' + World.clockString(dayT) + ' (dayT ' + dayT.toFixed(3) + ')  ' + S.weatherTarget.id + '  погода: ветер ' + S.weather.wind.toFixed(2) + ' дождь ' + S.weather.rain.toFixed(2) + ' гроза ' + S.weather.storm.toFixed(2),
       'чанки ' + n.chunks + ' (LOD0..4: ' + n.byLod.join(' / ') + ')  проверено ' + n.tested + '  дальность ' + n.maxDist + ' м',
       'кустов ' + n.instances + '  треугольников ' + Math.round(r.triangles).toLocaleString('ru-RU') + '  вызовов ' + r.drawCalls + '  теней-кастеров ' + r.shadowCasters,
@@ -214,14 +219,29 @@
   drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('drag'); });
   drop.addEventListener('dragleave', () => drop.classList.remove('drag'));
   drop.addEventListener('drop', (e) => { e.preventDefault(); drop.classList.remove('drag'); setUserFiles(e.dataTransfer.files); });
-  function switchMusic(dir) {
-    audio.unlock();
-    if (audio.externalTracks.length) audio.nextTrack(dir);
-    else if (manifest.length) audio.setExternalTracks(manifest, true);
-    else audio.nextTrack(dir);
-  }
+  function switchMusic(dir) { audio.unlock(); audio.nextTrack(dir); }
   $('prevTrack').addEventListener('click', () => switchMusic(-1));
   $('nextTrack').addEventListener('click', () => switchMusic(1));
+
+  // Перемотка текущего файла в плеере (ползунок в настройках).
+  const seekEl = $('trackSeek'), trackCurEl = $('trackCur'), trackDurEl = $('trackDur');
+  let seekDrag = false;
+  const fmtTime = (s) => Math.floor(s / 60) + ':' + String(Math.floor(s % 60)).padStart(2, '0');
+  seekEl.addEventListener('pointerdown', () => { seekDrag = true; });
+  global.addEventListener('pointerup', () => { seekDrag = false; });
+  global.addEventListener('pointercancel', () => { seekDrag = false; });
+  seekEl.addEventListener('input', () => {
+    const sk = audio.getSeek();
+    if (sk.seekable) audio.seek((+seekEl.value / 1000) * sk.dur);
+  });
+  function updateSeekUi() {
+    const sk = audio.getSeek();
+    seekEl.disabled = !sk.seekable;
+    if (sk.seekable) {
+      if (!seekDrag) seekEl.value = String(Math.round((sk.t / sk.dur) * 1000));
+      trackCurEl.textContent = fmtTime(sk.t); trackDurEl.textContent = fmtTime(sk.dur);
+    } else { trackCurEl.textContent = '—:—'; trackDurEl.textContent = 'поток'; }
+  }
 
   // ---------- Переходы меню / пауза ----------
   function requestLock() {
@@ -236,7 +256,7 @@
   function enterPlay(lock) {
     if (S.mode !== 'menu') return;
     audio.unlock();
-    if (audio.externalTracks.length && !audio.externalOn) audio.playExternal(0);
+    if (audio.externalTracks.length && !audio.externalStarted) audio.playExternal(0);
     audio.setMode('play');
     S.mode = 'playing';
     S.hintTimer = 0;
@@ -308,7 +328,8 @@
   const TRAMPLE_TILE = 64;
   const FOV = 68 * Math.PI / 180;
   const stamps = [];
-  let lastNow = performance.now();
+  let lastNow = performance.now(), capLast = lastNow, capAcc = 0;
+  const FPS_CAP = 75, CAP_DT = 1 / FPS_CAP;
   let uiTimer = 0, audioTimer = 0;
 
   function updateLightning(dt) {
@@ -331,20 +352,22 @@
     if (S.flash < 0.002) S.flash = 0;
   }
 
-  // Раз в минуту позади игрока вдали появляется тёмный силуэт человека (случайный из шести).
-  // Стоит и смотрит; как только игрок делает пару шагов в его сторону — сразу ныряет вниз в пшеницу.
+  // Раз в минуту вдали появляется тёмный силуэт человека (случайный из шести).
+  // Стоит и смотрит; ныряет вниз в пшеницу, только когда игрок наводит на него центр экрана.
   function spawnFigure(distArg) {
-    const f = S.fig, a = S.yaw + Math.PI + (Math.random() - 0.5) * 1.0; // строго позади, с разбросом в стороны
-    const dist = distArg || (62 + Math.random() * 34); // далеко в пшенице, не рядом с игроком
+    // Не только позади: любое направление вокруг игрока, кроме сектора ±43° прямо перед глазами
+    // (чтобы силуэт не появлялся на виду), с равномерным разбросом по остальной дуге.
+    const f = S.fig, a = S.camYaw + Math.PI + (Math.random() * 2 - 1) * (Math.PI - 0.75);
+    const dist = distArg || (50 + Math.random() * 27); // далеко в пшенице (50–77 м — на 20% ближе прежних 62–96 м)
     const nf = (global.WHEAT_SILHOUETTES || []).length || 1;
     f.x = S.x - Math.sin(a) * dist; f.z = S.z - Math.cos(a) * dist;
     f.variant = Math.floor(Math.random() * nf);
-    f.state = 'standing'; f.approach = 0; f.t = 0;
+    f.state = 'standing'; f.approach = 0; f.t = 0; f.spot = 0;
     // Раз в 2 минуты вместе с силуэтом с его стороны раздаётся женский свист (панорама по направлению).
     if (S.whistleCd <= 0) {
       S.whistleCd = 120;
       const dx = f.x - S.x, dz = f.z - S.z, dl = Math.hypot(dx, dz) || 1;
-      audio.whistle(((dx * Math.cos(S.yaw) - dz * Math.sin(S.yaw)) / dl) * 0.9);
+      audio.whistle((dx * Math.cos(S.camYaw) - dz * Math.sin(S.camYaw)) / dl);
     }
   }
   function updateFigure(dt, active) {
@@ -355,19 +378,20 @@
       f.timer -= dt;
       if (f.timer <= 0) { f.timer = 60; spawnFigure(); }
     } else if (f.state === 'standing') {
-      const dx = f.x - S.x, dz = f.z - S.z, dl = Math.hypot(dx, dz) || 1;
-      const mvx = S.vx * dt, mvz = S.vz * dt, ml = Math.hypot(mvx, mvz);
-      if (ml > 1e-5) {
-        const toward = (dx * mvx + dz * mvz) / (dl * ml);
-        if (toward > 0.4) f.approach += ml; else f.approach = Math.max(0, f.approach - ml * 0.5);
-      }
-      // Игрок повернулся в его сторону (взгляд в конусе ~28°) — силуэт тут же уходит вниз в пшеницу.
-      const facing = ((f.x - S.x) * -Math.sin(S.yaw) + (f.z - S.z) * -Math.cos(S.yaw)) / dl;
-      // Прошёл в его сторону ~2 метра (или подошёл вплотную) — тоже ныряет вниз.
-      if (facing > 0.88 || f.approach >= 2.0 || dl < 4.5) { f.state = 'diving'; f.t = 0; }
+      // Силуэт уходит вниз, только когда центр экрана наведён на него (конус ~7° от прицела):
+      // замирает на ~0.9 с, чтобы его успели рассмотреть, и затем ныряет в пшеницу. Смотришь мимо —
+      // он спокойно стоит, сколько бы игрок ни смотрел в его сторону и ни подходил.
+      const ex = S.x, ey = World.height(S.x, S.z) + 1.72, ez = S.z;
+      const vx = f.x - ex, vy = (World.height(f.x, f.z) + 1.1) - ey, vz = f.z - ez;
+      const vl = Math.hypot(vx, vy, vz) || 1;
+      const cp = Math.cos(S.camPitch);
+      const aim = (vx * (-Math.sin(S.camYaw) * cp) + vy * Math.sin(S.camPitch) + vz * (-Math.cos(S.camYaw) * cp)) / vl;
+      const looking = aim > 0.9925; // ~7° от центра экрана
+      f.spot = Math.max(0, f.spot + (looking ? dt : -dt * 1.2));
+      if (f.spot >= 0.9) { f.state = 'diving'; f.t = 0; }
     } else if (f.state === 'diving') {
       f.t += dt;
-      if (f.t >= 0.5) { f.state = 'hidden'; f.t = 0; }
+      if (f.t >= 0.65) { f.state = 'hidden'; f.t = 0; }
     }
   }
 
@@ -385,9 +409,15 @@
 
   function frame(now) {
     requestAnimationFrame(frame);
-    let dt = (now - lastNow) / 1000; lastNow = now;
-    if (!(dt > 0)) dt = 0.016;
+    let dt = (now - lastNow) / 1000; if (!(dt > 0)) dt = 0.016;
+    // Потолок 75 fps: на 75-Гц экране кадры идут ровно по развёртке, на 120/144-Гц лишние
+    // пропускаются (в среднем 75), чтобы не жечь GPU впустую; на 60-Гц экране остаётся 60.
+    capAcc += Math.max(0, (now - capLast) / 1000); capLast = now;
+    if (capAcc < CAP_DT - 0.0008) return;
+    lastNow = now;
+    capAcc = Math.min(Math.max(capAcc - CAP_DT, 0), CAP_DT);
     if (dt > 0.1) dt = 0.1;
+    const cpuT0 = performance.now();
     S.time += dt;
     S.frameMs += (dt * 1000 - S.frameMs) * 0.08;
     S.fps += (1 / dt - S.fps) * 0.08;
@@ -443,7 +473,12 @@
       const fwd = (keys.KeyW || keys.ArrowUp ? 1 : 0) - (keys.KeyS || keys.ArrowDown ? 1 : 0);
       const strafe = (keys.KeyD || keys.ArrowRight ? 1 : 0) - (keys.KeyA || keys.ArrowLeft ? 1 : 0);
       const sprint = !!(keys.ShiftLeft || keys.ShiftRight);
-      const sy = Math.sin(S.yaw), cy = Math.cos(S.yaw);
+      // Сначала камера плавно догоняет цель взгляда (лёгкая инерция ~75 мс) — поворот без рывков.
+      const camK = 1 - Math.exp(-dt * 13);
+      const dyaw = Math.atan2(Math.sin(S.yaw - S.camYaw), Math.cos(S.yaw - S.camYaw));
+      S.camYaw += dyaw * camK;
+      S.camPitch += (S.pitch - S.camPitch) * camK;
+      const sy = Math.sin(S.camYaw), cy = Math.cos(S.camYaw);
       let mx = -sy * fwd + cy * strafe, mz = -cy * fwd - sy * strafe;
       const ml = Math.hypot(mx, mz);
       if (ml > 0) { mx /= ml; mz /= ml; }
@@ -486,7 +521,7 @@
     const cssW = global.innerWidth, cssH = global.innerHeight;
     const aspect = cssW / Math.max(1, cssH);
     const eye = [S.x, World.height(S.x, S.z) + 1.72 + bob, S.z];
-    const cam = W.Renderer.computeCamera(eye, S.yaw, S.pitch, FOV, aspect);
+    const cam = W.Renderer.computeCamera(eye, S.camYaw, S.camPitch, FOV, aspect);
     const built = World.buildWheatNodes(S.x, S.z, cam.vp, q, { maxDist: q.maxDist });
     S.nodes = built.nodes; S.nodeStats = built.stats;
 
@@ -495,7 +530,7 @@
     renderer.updateTrample(dt, TRAMPLE_TILE, stamps, stamps.length);
     let figRender = null;
     if (S.fig.state !== 'hidden') {
-      const dive = S.fig.state === 'diving' ? clamp(S.fig.t / 0.5, 0, 1) : 0;
+      const dive = S.fig.state === 'diving' ? clamp(S.fig.t / 0.65, 0, 1) : 0;
       figRender = {
         pos: [S.fig.x, World.height(S.fig.x, S.fig.z) - 0.03, S.fig.z],
         dive: dive * dive * (3 - 2 * dive),
@@ -504,9 +539,12 @@
       };
     }
     S.renderStats = renderer.render({
-      quality: q, cam, eye, light: L, weather: S.weather, time: S.time,
+      quality: q, cam, eye, light: L, weather: S.weather, time: S.time, dt,
       nodes: S.nodes, rain: rainNow, trampleTile: TRAMPLE_TILE, figure: figRender
     });
+    // Время JS-части кадра (сборка LOD-чанков, физика, подача команд WebGL). Всё остальное — GPU.
+    S.cpuMs += (performance.now() - cpuT0 - S.cpuMs) * 0.08;
+    if (S.renderStats) S.renderStats.cpuMs = S.cpuMs;
 
     // Звук погоды (не каждый кадр).
     audioTimer -= dt;
@@ -524,6 +562,7 @@
         const h = (((S.cycleTime / World.CYCLE_SECONDS) % 1 + 1) % 1) * 24;
         if (document.activeElement !== $('timeSlider')) $('timeSlider').value = String(h);
         $('timeOut').textContent = World.clockString(h / 24);
+        updateSeekUi();
       }
     }
     debugTimer += dt;
@@ -537,7 +576,7 @@
     setTime(dayT) { S.cycleTime = World.cycleFromDayT(dayT); },
     setWeather(id) { setWeather(id, true); },
     teleport(x, z) { S.x = x; S.z = z; S.vx = S.vz = 0; },
-    setYaw(yaw, pitch) { S.yaw = yaw; if (pitch != null) S.pitch = pitch; },
+    setYaw(yaw, pitch) { S.yaw = yaw; S.camYaw = yaw; if (pitch != null) { S.pitch = pitch; S.camPitch = pitch; } },
     setPaused(p) { if (p) openSettings(); else closeSettings(); },
     setQuality(id) { setQuality(id); },
     setTimeSpeed(v) { setTimeSpeed(v); },
@@ -552,10 +591,10 @@
         sunY: L ? L.sunY : null, isDay: L ? L.sunY > 0 : null,
         weather: S.weatherId, weatherCur: { wind: S.weather.wind, rain: S.weather.rain, storm: S.weather.storm, cloud: S.weather.cloud, fog: S.weather.fog },
         quality: S.qualityId, qualitySettings: quality(),
-        nodes: S.nodeStats, render: S.renderStats, fps: S.fps, frameMs: S.frameMs,
-        player: { x: S.x, y: L ? World.height(S.x, S.z) + 1.72 : null, z: S.z, yaw: S.yaw, pitch: S.pitch }, resScale: S.resScale, loadScale: S.loadScale,
-        figure: { state: S.fig.state, timer: S.fig.timer, x: S.fig.x, z: S.fig.z, variant: S.fig.variant, approach: S.fig.approach },
-        audio: { started: audio.started, mode: audio.mode, external: audio.externalOn, tracks: audio.externalTracks.length, track: audio.audioEl ? String(audio.audioEl.currentSrc || audio.audioEl.src || '').split('/').pop() : '', playing: !!(audio.audioEl && !audio.audioEl.paused), t: audio.audioEl ? +(audio.audioEl.currentTime || 0).toFixed(1) : 0, whistle: !!(audio.whistleEl && !audio.whistleEl.paused), whistleCd: S.whistleCd, ghostTimer: S.ghostTimer }
+        nodes: S.nodeStats, render: S.renderStats, fps: S.fps, fpsCap: FPS_CAP, frameMs: S.frameMs, gpu: renderer.gpu, gpuSoft: renderer.gpuSoft,
+        player: { x: S.x, y: L ? World.height(S.x, S.z) + 1.72 : null, z: S.z, yaw: S.camYaw, pitch: S.camPitch, targetYaw: S.yaw, targetPitch: S.pitch }, resScale: S.resScale, loadScale: S.loadScale,
+        figure: { state: S.fig.state, timer: S.fig.timer, x: S.fig.x, z: S.fig.z, variant: S.fig.variant, approach: S.fig.approach, spot: S.fig.spot },
+        audio: { started: audio.started, mode: audio.mode, external: audio.externalOn, tracks: audio.externalTracks.length, playlist: audio._slotCount(), slot: audio.externalIdx, includeGen: audio.includeGen, track: audio.audioEl ? String(audio.audioEl.currentSrc || audio.audioEl.src || '').split('/').pop() : '', playing: !!(audio.audioEl && !audio.audioEl.paused), t: audio.audioEl ? +(audio.audioEl.currentTime || 0).toFixed(1) : 0, dur: audio.audioEl && isFinite(audio.audioEl.duration) ? +audio.audioEl.duration.toFixed(1) : 0, whistle: !!(audio.whistleEl && !audio.whistleEl.paused), whistleCd: S.whistleCd, ghostTimer: S.ghostTimer }
       };
     }
   };

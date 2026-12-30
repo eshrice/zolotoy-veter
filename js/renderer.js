@@ -247,6 +247,12 @@
     const gl = canvas.getContext('webgl2', { antialias: false, alpha: false, depth: false, stencil: false, powerPreference: 'high-performance', preserveDrawingBuffer: false });
     if (!gl) throw new Error('Нужен браузер с WebGL2 (Chrome, Edge, Firefox, Safari 15+).');
     this.gl = gl; this.canvas = canvas;
+    // Какая видеокарта реально рисует (для F3 и диагностики «программного» рендера).
+    const dbgGpu = gl.getExtension('WEBGL_debug_renderer_info');
+    const rawGpu = String(dbgGpu ? gl.getParameter(dbgGpu.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER));
+    const mGpu = /ANGLE \([^,]+,\s*([^(]+?)\s*\(/.exec(rawGpu);
+    this.gpu = mGpu ? mGpu[1].trim() : rawGpu;
+    this.gpuSoft = /swiftshader|basic render|llvmpipe|software/i.test(rawGpu);
     this.hdr = !!gl.getExtension('EXT_color_buffer_float');
     this.aniso = gl.getExtension('EXT_texture_filter_anisotropic') || gl.getExtension('WEBKIT_EXT_texture_filter_anisotropic');
     const S = W.Shaders;
@@ -566,24 +572,39 @@
       glowK = (0.04 + 1.0 * L.nightK) * gf;
     }
 
-    // Моушен-блюр: сдвиг UV от поворота камеры (проекция дальней точки) + параллакс от шага/подъёма
-    // (боковое и вертикальное смещение камеры, движение вперёд даёт радиальный смаз к краям экрана).
+    // Моушен-блюр: поворот — перепроекцией лучей в сглаженный «предыдущий» взгляд (считается в FINAL_FS),
+    // перенос/шаг — параллаксом камеры (боковое/вертикальное смещение + радиальный смаз от хода вперёд).
     let mbx = 0, mby = 0, mbz = 0;
+    let flareX = 0.5, flareY = 0.5, flareK = 0; // блик объектива от огонька башни (для финального прохода)
+    const fdt = Math.min(0.1, Math.max(0.001, F.dt || 0.016));
+    if (!this.smF) this.smF = cam.forward.slice();
+    // Взгляд-«призрак» плавно догоняет камеру (~80 мс): смаз мягко нарастает и так же плавно тает.
+    const kSm = 1 - Math.exp(-fdt * 12);
+    this.smF = M.norm3([this.smF[0] + (cam.forward[0] - this.smF[0]) * kSm,
+                        this.smF[1] + (cam.forward[1] - this.smF[1]) * kSm,
+                        this.smF[2] + (cam.forward[2] - this.smF[2]) * kSm]);
+    const smR = M.norm3(M.cross3(this.smF, [0, 1, 0]));
+    const smU = M.norm3(M.cross3(smR, this.smF));
+    const rotDeg = Math.acos(Math.max(-1, Math.min(1, this.smF[0] * cam.forward[0] + this.smF[1] * cam.forward[1] + this.smF[2] * cam.forward[2]))) * 57.2958;
     if (this.prevEye) {
-      const pA = [this.prevEye[0] + this.prevFwd[0] * 5000, this.prevEye[1] + this.prevFwd[1] * 5000, this.prevEye[2] + this.prevFwd[2] * 5000];
-      const a = projUV(this.prevVP, pA), b = projUV(cam.vp, pA);
-      if (a && b) { mbx = b[0] - a[0]; mby = b[1] - a[1]; }
       const dx = F.eye[0] - this.prevEye[0], dy = F.eye[1] - this.prevEye[1], dz = F.eye[2] - this.prevEye[2];
       const rd = dx * cam.right[0] + dy * cam.right[1] + dz * cam.right[2];
       const ud = dx * cam.up[0] + dy * cam.up[1] + dz * cam.up[2];
       const fd = dx * cam.forward[0] + dy * cam.forward[1] + dz * cam.forward[2];
-      mbx -= 0.5 * rd / (9.0 * cam.tanHalf * cam.aspect);
-      mby -= 0.5 * ud / (9.0 * cam.tanHalf);
+      mbx = -0.5 * rd / (9.0 * cam.tanHalf * cam.aspect);
+      mby = -0.5 * ud / (9.0 * cam.tanHalf);
       mbz = M.clamp(0.55 * fd / 9.0, -0.03, 0.05);
-      const ml = Math.hypot(mbx, mby);
-      if (ml < 0.0004) { mbx = 0; mby = 0; } else if (ml > 0.05) { mbx *= 0.05 / ml; mby *= 0.05 / ml; }
     }
-    this.prevEye = F.eye.slice(); this.prevFwd = cam.forward.slice(); this.prevVP = new Float32Array(cam.vp);
+    if (!this.mbS) this.mbS = [0, 0, 0];
+    for (let i = 0, tgt = 0; i < 3; i++) {
+      tgt = i === 0 ? mbx : i === 1 ? mby : mbz;
+      const k = Math.abs(tgt) > Math.abs(this.mbS[i]) ? 0.22 : 0.11;
+      this.mbS[i] += (tgt - this.mbS[i]) * k;
+      if (Math.abs(this.mbS[i]) < 0.00012) this.mbS[i] = 0;
+    }
+    mbx = this.mbS[0]; mby = this.mbS[1]; mbz = this.mbS[2];
+    stats.blur = [+(mbx * 1000).toFixed(2), +(mby * 1000).toFixed(2), +rotDeg.toFixed(2)];
+    this.prevEye = F.eye.slice();
 
     // ---------- 0. Тени ----------
     let shadowOn = 0, shadowVP = null;
@@ -727,7 +748,8 @@
         const farKraw = Math.min(1, Math.max(0, (gd - 110) / 150)); // 0 вблизи, 1 дальше ~260 м
         const farK = farKraw * farKraw * (3 - 2 * farKraw);
         const flickBase = 0.90 + 0.08 * Math.sin(time * 5.3 + 1.1) * Math.sin(time * 2.3 + 0.4) + 0.03 * Math.sin(time * 9.7 + 0.3) + 0.02 * Math.sin(time * 15.0 + 2.2);
-        const flickAmt = 0.22 + 0.78 * (1 - nearK);
+        // Вблизи пламя живое (±~15%), вдали — лишь едва заметное «дыхание» (±~5–6%), без стробоскопа.
+        const flickAmt = 0.42 + 0.58 * (1 - nearK);
         const gflick = 1 + (flickBase - 1) * flickAmt;
         // Ракурс: огонь виден в полную силу, когда бойница обращена к камере, и постепенно гаснет,
         // когда окно уходит на боковую/тыльную сторону башни (стена перекрывает свет).
@@ -743,6 +765,14 @@
         const offY = (dxn * cam.up[0] + dyn * cam.up[1] + dzn * cam.up[2]) / cam.tanHalf;
         const camTurn = Math.atan2(cam.forward[0], cam.forward[2]) + 0.7 * Math.asin(Math.max(-1, Math.min(1, cam.forward[1])));
         const glowA = Math.min(1.6, (0.03 + 1.05 * L.nightK) * gflick * gfog * (0.30 + 0.70 * nearK)) * (0.04 + 0.96 * faceK);
+        // Блик-«призрак» в объективе: виден, когда огонёк в кадре и смещён от центра взгляда.
+        const inFront = dxn * cam.forward[0] + dyn * cam.forward[1] + dzn * cam.forward[2] > 0.05;
+        if (inFront && glowA > 0.01) {
+          const offLen = Math.hypot(offX, offY);
+          flareX = Math.min(1, Math.max(0, 0.5 + offX * 0.5));
+          flareY = Math.min(1, Math.max(0, 0.5 + offY * 0.5));
+          flareK = Math.min(1, offLen * 0.9) * faceK * L.nightK * gfog * (0.55 + 0.45 * nearK);
+        }
         if (glowA > 0.01) {
           const gr = 1.5 + gd * 0.028; // половина стороны квада ореола вдали
           const gw = ((0.40 + gd * 0.0075) * (1 - farK) + gr * farK) * (0.80 + 0.20 * faceK);
@@ -818,6 +848,11 @@
     this._bindTex(0, scene.tex); this._bindTex(1, bloomA.tex); u.tex('uScene', 0); u.tex('uBloom', 1);
     u.v2('uTexel', 1 / w, 1 / h); u.f('uTime', time); u.f('uBloomStr', q.bloom ? 0.85 : 0.0); u.f('uExposure', 0.96);
     u.v2('uBlur', mbx, mby); u.f('uBlurZoom', mbz);
+    u.v3('uCamFwd', cam.forward); u.v3('uCamRight', cam.right); u.v3('uCamUp', cam.up);
+    u.v3('uPrevFwd', this.smF); u.v3('uPrevRight', smR); u.v3('uPrevUp', smU);
+    u.v2('uTan', cam.tanHalf * cam.aspect, cam.tanHalf);
+    u.v2('uPrevTan', cam.tanHalf * cam.aspect, cam.tanHalf);
+    u.v2('uFlarePos', flareX, flareY); u.f('uFlareK', flareK);
     u.f('uFxaa', q.fxaa ? 1 : 0); u.f('uContrast', 1.11); u.f('uSat', 1.16); u.f('uVig', 0.30); u.f('uGrain', 0.012);
     gl.bindVertexArray(this.vao.full.vao); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     gl.bindVertexArray(null);

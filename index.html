@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#f4f2ec">
 <title>walk — пшеничное поле</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23f4f2ec'/%3E%3Ctext x='32' y='45' font-family='Georgia,serif' font-style='italic' font-size='38' text-anchor='middle' fill='%231b1a17'%3Ew%3C/text%3E%3C/svg%3E">
-<link rel="stylesheet" href="css/style.css">
+<link rel="stylesheet" href="css/style.css?v=10">
 </head>
 <body>
 <canvas id="gl" aria-label="Пшеничное поле"></canvas>
@@ -85,13 +85,18 @@
             <button id="nextTrack" class="mini-btn" type="button" aria-label="Следующий трек">→</button>
             <span id="trackStatus" class="track-status">оригинальная генеративная эмбиент-тема</span>
           </div>
+          <div class="track-seek">
+            <span id="trackCur" class="track-time">—:—</span>
+            <input id="trackSeek" type="range" min="0" max="1000" step="1" value="0" disabled aria-label="Перемотка трека">
+            <span id="trackDur" class="track-time">поток</span>
+          </div>
         </div>
         <label id="musicDrop" class="drop-zone" for="musicFiles">
           <input id="musicFiles" type="file" accept="audio/*,.mp3,.ogg,.wav,.m4a,.flac,.opus" multiple hidden>
           <strong>Добавить свои треки</strong>
           <span>перетащите mp3 / ogg / wav сюда или нажмите, чтобы выбрать файлы</span>
         </label>
-        <p class="sheet-note">Встроенная тема написана специально для игры. Чужие композиции (например, атмосферные треки из старых Minecraft) не входят в поставку по авторским правам — добавьте свои файлы, и они заиграют вместо встроенной темы. Список для автозагрузки: <code>js/music-config.js</code>.</p>
+        <p class="sheet-note">Треки из списка играют по порядку, а следом включается встроенная тема; <b>M</b> переключает их, полоса под названием перематывает файл. Свои файлы (mp3 / ogg / wav) встают первыми в плейлист. Список для автозагрузки: <code>js/music-config.js</code>.</p>
       </section>
 
       <section class="sheet-section">
@@ -99,6 +104,7 @@
         <div class="keys-grid">
           <span><b>W A S D</b> идти</span><span><b>Shift</b> быстрее</span>
           <span><b>мышь</b> смотреть</span><span><b>Tab</b> настройки</span>
+          <span><b>M</b> сменить трек</span><span><b>Esc</b> пауза / закрыть</span>
           <span><b>1–4</b> погода</span><span><b>R</b> следующая погода</span>
           <span><b>T</b> скорость времени</span><span><b>F</b> скрыть интерфейс</span>
           <span><b>F3</b> статистика рендера</span><span><b>H</b> подсказка</span>
@@ -109,14 +115,14 @@
 
 <div id="error" role="alert"></div>
 
-<script src="js/math.js"></script>
-<script src="js/world.js"></script>
-<script src="js/shaders.js"></script>
-<script src="js/silhouettes.js"></script>
-<script src="js/tower-data.js"></script>
-<script src="js/renderer.js"></script>
-<script src="js/audio.js"></script>
-<script src="js/music-config.js"></script>
-<script src="js/main.js"></script>
+<script src="js/math.js?v=10"></script>
+<script src="js/world.js?v=10"></script>
+<script src="js/shaders.js?v=10"></script>
+<script src="js/silhouettes.js?v=10"></script>
+<script src="js/tower-data.js?v=10"></script>
+<script src="js/renderer.js?v=10"></script>
+<script src="js/audio.js?v=10"></script>
+<script src="js/music-config.js?v=10"></script>
+<script src="js/main.js?v=10"></script>
 </body>
 </html>
