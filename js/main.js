@@ -40,7 +40,7 @@
     flash: 0, nextLightning: 3.5, pulseT: 0, pulseV: 0,
     fig: { state: 'hidden', timer: 60, t: 0, x: 0, z: 0, variant: 0, approach: 0, spot: 0 },
     whistleCd: 0, // свист со стороны силуэта — не чаще раза в 2 минуты
-    ghostTimer: 100, // кто-то бегом догоняет сзади — случайно раз в ~2 минуты
+    ghostTimer: 120, // кто-то бегом настигает сзади — ровно раз в 2 минуты
     sensitivity: clamp((saved.sensitivity == null ? 100 : saved.sensitivity) / 100, 0.4, 2.4),
     fps: 60, frameMs: 16, cpuMs: 0, resScale: 1, loadScale: 1, adaptTimer: 3,
     nodes: null, nodeStats: null, renderStats: null, light: null,
@@ -261,7 +261,7 @@
     S.mode = 'playing';
     S.hintTimer = 0;
     S.fig.state = 'hidden'; S.fig.timer = 60; S.fig.t = 0; S.fig.approach = 0; S.whistleCd = 0;
-    S.ghostTimer = 70 + Math.random() * 50;
+    S.ghostTimer = 120;
     document.body.classList.add('playing');
     overlay.classList.add('leaving');
     setTimeout(() => {
@@ -395,14 +395,14 @@
     }
   }
 
-  // Чужие шаги: раз в ~2 минуты кто-то бегом настигает игрока сзади — громче и громче, вплотную за спиной.
+  // Чужие шаги: каждые 2 минуты кто-то бегом настигает игрока сзади — громче и громче, вплотную за спиной.
   function ghostWalk() {
     audio.phantomWalk(Math.random() < 0.5 ? -1 : 1, 1);
   }
   function updateGhostWalk(dt, active) {
     if (!active) return;
     S.ghostTimer -= dt;
-    if (S.ghostTimer <= 0) { S.ghostTimer = 95 + Math.random() * 65; ghostWalk(); }
+    if (S.ghostTimer <= 0) { S.ghostTimer += 120; ghostWalk(); }
   }
 
   function frame(now) {
@@ -589,7 +589,7 @@
         sunY: L ? L.sunY : null, isDay: L ? L.sunY > 0 : null,
         weather: S.weatherId, weatherCur: { wind: S.weather.wind, rain: S.weather.rain, storm: S.weather.storm, cloud: S.weather.cloud, fog: S.weather.fog },
         quality: S.qualityId, qualitySettings: quality(),
-        nodes: S.nodeStats, render: S.renderStats, fps: S.fps, fpsCap: FPS_CAP, frameMs: S.frameMs, gpu: renderer.gpu, gpuSoft: renderer.gpuSoft,
+        nodes: S.nodeStats, render: S.renderStats, trails: renderer.trails ? renderer.trails.list : [], fps: S.fps, fpsCap: FPS_CAP, frameMs: S.frameMs, gpu: renderer.gpu, gpuSoft: renderer.gpuSoft,
         player: { x: S.x, y: L ? World.height(S.x, S.z) + 1.72 : null, z: S.z, yaw: S.camYaw, pitch: S.camPitch, targetYaw: S.yaw, targetPitch: S.pitch }, resScale: S.resScale, loadScale: S.loadScale,
         figure: { state: S.fig.state, timer: S.fig.timer, x: S.fig.x, z: S.fig.z, variant: S.fig.variant, approach: S.fig.approach, spot: S.fig.spot },
         audio: { started: audio.started, mode: audio.mode, external: audio.externalOn, tracks: audio.externalTracks.length, playlist: audio._slotCount(), slot: audio.externalIdx, includeGen: audio.includeGen, track: audio.audioEl ? String(audio.audioEl.currentSrc || audio.audioEl.src || '').split('/').pop() : '', playing: !!(audio.audioEl && !audio.audioEl.paused), t: audio.audioEl ? +(audio.audioEl.currentTime || 0).toFixed(1) : 0, dur: audio.audioEl && isFinite(audio.audioEl.duration) ? +audio.audioEl.duration.toFixed(1) : 0, whistle: !!(audio.whistleEl && !audio.whistleEl.paused), whistleCd: S.whistleCd, ghostTimer: S.ghostTimer }

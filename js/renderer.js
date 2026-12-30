@@ -228,7 +228,7 @@
 
   function Renderer() {
     this.gl = null; this.canvas = null; this.hdr = false; this.aniso = null;
-    this.prog = {}; this.vao = {}; this.tex = {}; this.targets = {}; this.shadow = null; this.trample = null;
+    this.prog = {}; this.vao = {}; this.tex = {}; this.targets = {}; this.shadow = null; this.trample = null; this.trails = null;
     this.width = 0; this.height = 0; this.quality = null;
   }
 
@@ -280,6 +280,7 @@
     this._initGeometry();
     this._initTextures();
     this._initTrample();
+    this._initTrails();
     this.ensureShadow(1024);
     gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL); gl.disable(gl.CULL_FACE);
   };
@@ -452,6 +453,75 @@
     }
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     this.trample = { size, tex, fbo, idx: 0 };
+  };
+
+  // Старые «чужие» тропинки вдоль маршрута от спавна к башне: 8 коротких (9–22 м) узких рваных следов
+  // в полосе ±20 м от прямой. Текстура-коридор 2048×256 (вдоль маршрута × поперёк, ~0.3 м на тексель):
+  // R — примятость, G — распластанность, BA — направление, как в trample. Seed фиксированный.
+  Renderer.prototype._initTrails = function () {
+    const gl = this.gl, W = 2048, H = 256, halfW = 45;
+    const tw = global.WHEAT_TOWER;
+    const L = tw ? Math.hypot(tw.x, tw.z) : 1, ux = tw ? tw.x / L : 0, uz = tw ? tw.z / L : 0;
+    const px = new Uint8Array(W * H * 4);
+    for (let i = 0; i < W * H; i++) { px[i * 4] = 0; px[i * 4 + 1] = 0; px[i * 4 + 2] = 128; px[i * 4 + 3] = 128; }
+    const list = [];
+    if (tw) {
+      const rnd = mulberry32(0x5EED77), N = 8;
+      const h1 = (x, y) => { const v = Math.sin(x * 127.1 + y * 311.7) * 43758.5453; return v - Math.floor(v); };
+      const vn = (x, y) => { const i = Math.floor(x), f = x - i, k = f * f * (3 - 2 * f); return h1(i, y) * (1 - k) + h1(i + 1, y) * k; };
+      for (let i = 0; i < N; i++) {
+        const alongT = 0.07 + 0.86 * (i + 0.15 + rnd() * 0.7) / N;
+        const lat = (rnd() * 2 - 1) * 20;
+        const cx = ux * L * alongT - uz * lat, cz = uz * L * alongT + ux * lat;
+        const ang = Math.atan2(uz, ux) + (rnd() * 2 - 1) * 0.8;
+        const len = 9 + rnd() * 13, tx = Math.cos(ang), tz = Math.sin(ang);
+        const w = 0.55 + rnd() * 0.22, strength = 0.78 + rnd() * 0.20, bend = (rnd() * 2 - 1) * len * 0.14, seed = rnd() * 10;
+        const ax = cx - tx * len * 0.5, az = cz - tz * len * 0.5, bx = cx + tx * len * 0.5, bz = cz + tz * len * 0.5;
+        list.push({ x: +cx.toFixed(1), z: +cz.toFixed(1), ax, az, bx, bz, tx, tz, len, w, strength, bend, seed });
+      }
+      for (const tr of list) {
+        const R = Math.abs(tr.bend) + tr.w * 1.35 + 0.6;
+        const minX = Math.min(tr.ax, tr.bx) - R, maxX = Math.max(tr.ax, tr.bx) + R;
+        const minZ = Math.min(tr.az, tr.bz) - R, maxZ = Math.max(tr.az, tr.bz) + R;
+        const us = [minX * ux + minZ * uz, maxX * ux + minZ * uz, minX * ux + maxZ * uz, maxX * ux + maxZ * uz];
+        const vs = [minX * -uz + minZ * ux, maxX * -uz + minZ * ux, minX * -uz + maxZ * ux, maxX * -uz + maxZ * ux];
+        const ix0 = Math.max(0, Math.floor(Math.min(...us) / L * W) - 1), ix1 = Math.min(W - 1, Math.ceil(Math.max(...us) / L * W) + 1);
+        const iy0 = Math.max(0, Math.floor((Math.min(...vs) / halfW * 0.5 + 0.5) * H) - 1), iy1 = Math.min(H - 1, Math.ceil((Math.max(...vs) / halfW * 0.5 + 0.5) * H) + 1);
+        for (let iy = iy0; iy <= iy1; iy++) {
+          const wv = ((iy + 0.5) / H * 2 - 1) * halfW;
+          for (let ix = ix0; ix <= ix1; ix++) {
+            const wu = (ix + 0.5) / W * L;
+            const wx = wu * ux - wv * uz, wz = wu * uz + wv * ux;
+            const t = M.clamp(((wx - tr.ax) * tr.tx + (wz - tr.az) * tr.tz) / tr.len, 0, 1);
+            const u = t * 2 - 1;
+            const cx = tr.ax + tr.tx * tr.len * t - tr.tz * tr.bend * (1 - u * u);
+            const cz = tr.az + tr.tz * tr.len * t + tr.tx * tr.bend * (1 - u * u);
+            const dx = wx - cx, dz = wz - cz, dl = Math.hypot(dx, dz), along = t * tr.len;
+            const edge = tr.w * (0.72 + 0.42 * vn(along * 0.31 + tr.seed * 23, tr.seed * 11));
+            if (dl > edge) continue;
+            const k = 1 - M.sstep(edge * 0.22, edge, dl);
+            const m = tr.strength * M.sstep(0.20, 0.38, vn(along * 0.16 + tr.seed * 5, tr.seed * 7 + 2)) * M.sstep(0, 0.12, t) * (1 - M.sstep(0.88, 1, t));
+            if (m < 0.004) continue;
+            const o = (iy * W + ix) * 4;
+            const press = k * m * 0.95, flat = (1 - M.sstep(0, edge * 0.68, dl)) * m;
+            if (press > px[o] / 255) px[o] = Math.round(press * 255);
+            if (flat > px[o + 1] / 255) px[o + 1] = Math.round(flat * 255);
+            const inv = dl > 1e-4 ? k * m / dl : 0;
+            const nx = M.clamp((px[o + 2] / 255 * 2 - 1) + dx * inv, -1, 1);
+            const nz = M.clamp((px[o + 3] / 255 * 2 - 1) + dz * inv, -1, 1);
+            px[o + 2] = Math.round((nx * 0.5 + 0.5) * 255);
+            px[o + 3] = Math.round((nz * 0.5 + 0.5) * 255);
+          }
+        }
+      }
+    }
+    const tex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, W, H, 0, gl.RGBA, gl.UNSIGNED_BYTE, px);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    this.trails = { tex, map: [ux, uz, L, halfW], list: list.map((t) => ({ x: t.x, z: t.z, ax: +t.ax.toFixed(1), az: +t.az.toFixed(1), bx: +t.bx.toFixed(1), bz: +t.bz.toFixed(1), len: +t.len.toFixed(1), w: +t.w.toFixed(2), bend: +t.bend.toFixed(1) })) };
   };
 
   Renderer.prototype.ensureShadow = function (size) {
@@ -629,6 +699,7 @@
       let p = this.prog.shadowCard, u = p.set; gl.useProgram(p.p);
       u.m4('uVP', shadowVP); u.v3('uCam', F.eye); u.v4('uWind', wind); u.f('uTime', time);
       u.f('uTrampleSize', F.trampleTile); u.tex('uTrample', 5); u.tex('uCardTex', 0); u.f('uAlphaCut', 0.30); u.i('uLod', 1);
+      u.tex('uTrailTex', 6); u.v4('uTrailMap', this.trails.map); this._bindTex(6, this.trails.tex);
       gl.bindVertexArray(this.vao.cards[1].vao);
       for (const n of nodes) {
         if (n.lod > 1) continue;
@@ -663,6 +734,7 @@
     const shadowTex = sh ? sh.tex : null;
     if (shadowTex) this._bindTex(4, shadowTex);
     this._bindTex(5, this.trample.tex[this.trample.idx]);
+    this._bindTex(6, this.trails.tex);
 
     // Земля
     p = this.prog.terrain; u = p.set; gl.useProgram(p.p);
@@ -686,6 +758,7 @@
     u.m4('uShadowVP', shadowVP || mat4.identity(new Float32Array(16))); u.f('uShadowOn', shadowOn); u.f('uShadowTexel', 1 / (sh ? sh.size : 1024));
     u.f('uCloudCover', cloudCover); u.f('uCloudShadow', cloudShadow);
     u.tex('uShadowMap', 4); u.tex('uTrample', 5); u.f('uTrampleSize', F.trampleTile);
+    u.tex('uTrailTex', 6); u.v4('uTrailMap', this.trails.map);
     gl.bindVertexArray(this.vao.solid.vao);
     for (const n of F.nodes) {
       if (n.lod !== 0) continue;
@@ -704,6 +777,7 @@
     u.m4('uShadowVP', shadowVP || mat4.identity(new Float32Array(16))); u.f('uShadowOn', shadowOn); u.f('uShadowTexel', 1 / (sh ? sh.size : 1024));
     u.f('uCloudCover', cloudCover); u.f('uCloudShadow', cloudShadow);
     u.tex('uShadowMap', 4); u.tex('uTrample', 5); u.f('uTrampleSize', F.trampleTile); u.tex('uCardTex', 0);
+    u.tex('uTrailTex', 6); u.v4('uTrailMap', this.trails.map);
     let boundCardTex = 0;
     for (const n of F.nodes) {
       if (n.lod < 1) continue;

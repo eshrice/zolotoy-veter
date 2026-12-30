@@ -84,6 +84,19 @@ vec2 windLean(vec2 wp, float phase){
 }
 `;
 
+  // Старые чужие тропинки по пути к башне: узкие, рваные, местами заросшие. Лежат в отдельной
+  // текстуре-коридоре вдоль маршрута (не в повторяющейся на каждый 64 м trample-текстуре).
+  const TRAILS = `
+uniform sampler2D uTrailTex;
+uniform vec4 uTrailMap; // xy — ось маршрута к башне, z — длина, w — половина ширины коридора
+vec4 trailField(vec2 p) {
+  float u = dot(p, uTrailMap.xy) / uTrailMap.z;
+  float v = dot(p, vec2(-uTrailMap.y, uTrailMap.x)) / (2.0 * uTrailMap.w) + 0.5;
+  vec4 t = texture(uTrailTex, vec2(u, v));
+  return vec4(t.r, t.g, t.ba * 2.0 - 1.0);
+}
+`;
+
   const FULLSCREEN_VS = `#version 300 es
 precision highp float;
 layout(location = 0) in vec2 aPos;
@@ -340,6 +353,7 @@ void main(){
   // ============================== ПШЕНИЦА: ОБЪЁМНЫЙ LOD0 ==============================
   const SOLID_VS = `${COMMON}
 ${WIND}
+${TRAILS}
 layout(location = 0) in vec3 aPoint;
 layout(location = 1) in float aWidth;
 layout(location = 2) in float aSide;
@@ -380,8 +394,10 @@ void main(){
   vec2 lxz = rot * aPoint.xz;
 
   vec4 tr = texture(uTrample, wxz / uTrampleSize);
-  float press = tr.r, flat_ = tr.g;
-  vec2 td = tr.ba * 2.0 - 1.0;
+  vec4 tf = trailField(wxz);
+  float press = max(tr.r, tf.x);
+  float flat_ = max(tr.g, tf.y);
+  vec2 td = tr.ba * 2.0 - 1.0 + tf.zw;
   float tdl = length(td);
   td = tdl > 1e-4 ? td / tdl : vec2(0.0);
 
@@ -495,6 +511,7 @@ void main(){
   // ============================== ПШЕНИЦА: КАРТОЧКИ LOD1..4 ==============================
   const CARD_VS = `${COMMON}
 ${WIND}
+${TRAILS}
 layout(location = 0) in vec3 aPos;
 layout(location = 1) in vec2 aUV;
 uniform mat4 uVP;
@@ -538,8 +555,10 @@ void main(){
   }
 
   vec4 tr = texture(uTrample, wxz / uTrampleSize);
-  float press = tr.r, flat_ = tr.g;
-  vec2 td = tr.ba * 2.0 - 1.0;
+  vec4 tf = trailField(wxz);
+  float press = max(tr.r, tf.x);
+  float flat_ = max(tr.g, tf.y);
+  vec2 td = tr.ba * 2.0 - 1.0 + tf.zw;
   float tdl = length(td);
   td = tdl > 1e-4 ? td / tdl : vec2(0.0);
   float phase = r3 * 6.283 + 1.7;
