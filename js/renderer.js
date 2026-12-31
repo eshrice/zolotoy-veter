@@ -97,16 +97,28 @@
     return { verts: new Float32Array(verts), idx: new Uint32Array(idx), tris: idx.length / 3, indexCount: idx.length };
   }
 
+  // Сетка земли — «кольцами» вокруг камеры: до ~8.4 м шаг 0.30 м (снег под ногами и отпечатки стоят на месте,
+  // а не подёргиваются вместе с грубой сеткой), дальше шаг растёт геометрически до края 6500 м.
+  // Координаты вершин — в шкале TERRAIN_VS (off = sign(u)·|u|^2.2·extent), поэтому шейдер не меняется.
+  const TERRAIN_RINGS = 80, TERRAIN_EXTENT = 6500;
   function buildTerrainGrid(n) {
+    const K = n / 2, E = TERRAIN_EXTENT, ring = new Float64Array(K + 1);
+    let step = 0.30;
+    for (let k = 0; k < K; k++) { ring[k + 1] = ring[k] + step; if (k >= 28) step *= 1.172; }
+    const fin = ring[K] / E, g = new Float64Array(K + 1);
+    for (let k = 0; k <= K; k++) g[k] = Math.pow(ring[k] / E, 1 / 2.2);
     const verts = new Float32Array((n + 1) * (n + 1) * 2), idx = new Uint32Array(n * n * 6);
     let p = 0;
-    for (let j = 0; j <= n; j++) for (let i = 0; i <= n; i++) { verts[p++] = -1 + 2 * i / n; verts[p++] = -1 + 2 * j / n; }
+    for (let j = 0; j <= n; j++) for (let i = 0; i <= n; i++) {
+      verts[p++] = i < K ? -g[K - i] : g[i - K];
+      verts[p++] = j < K ? -g[K - j] : g[j - K];
+    }
     let q = 0;
     for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
       const a = j * (n + 1) + i, b = a + 1, c = a + n + 1, d = c + 1;
       idx[q++] = a; idx[q++] = c; idx[q++] = b; idx[q++] = b; idx[q++] = c; idx[q++] = d;
     }
-    return { verts, idx, indexCount: idx.length };
+    return { verts, idx, indexCount: idx.length, fin };
   }
 
   // ---------- Процедурная текстура куста пшеницы для карточек LOD1..4 ----------
@@ -272,6 +284,7 @@
       splash: mk(S.SPLASH_VS, S.SPLASH_FS, 'splash'),
       snow: mk(S.SNOW_VS, S.SNOW_FS, 'snow'),
       foot: mk(S.FOOT_VS, S.FOOT_FS, 'foot'),
+      snowFoot: mk(S.FULLSCREEN_VS, S.SNOWFOOT_FS, 'snowFoot'),
       figure: mk(S.FIGURE_VS, S.FIGURE_FS, 'figure'),
       tower: mk(S.TOWER_VS, S.TOWER_FS, 'tower'),
       towerGlow: mk(S.TOWERGLOW_VS, S.TOWERGLOW_FS, 'towerGlow'),
@@ -284,6 +297,7 @@
     this._initTextures();
     this._initTrample();
     this._initTrails();
+    this._initSnowFoot();
     this.ensureShadow(1024);
     gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL); gl.disable(gl.CULL_FACE);
   };
@@ -346,7 +360,7 @@
     this.vao.full = this._vao([{ loc: 0, size: 2, stride: 8, offset: 0 }], fsVerts, null);
     this.vao.rain = this._vao([{ loc: 0, size: 2, stride: 8, offset: 0 }], new Float32Array([-1, 0, 1, 0, -1, 1, 1, 1]), null);
 
-    const tg = buildTerrainGrid(128);
+    const tg = buildTerrainGrid(TERRAIN_RINGS * 2);
     this.vao.terrain = this._vao([{ loc: 0, size: 2, stride: 8, offset: 0 }], tg.verts, tg.idx);
     this.terrainIndexCount = tg.indexCount;
 
@@ -384,9 +398,10 @@
     }
   };
 
-  // Следы на снегу: сетка патча 5×5 (инстансится на каждый отпечаток) + динамический буфер инстансов.
+  // Следы на снегу: сетка патча 19×19 (инстансится на каждый отпечаток) + динамический буфер инстансов.
+  // 2.6 см на ячейку — достаточно, чтобы геометрическая воронка ямки была гладкой, а не гранёной.
   Renderer.prototype._initFootprints = function () {
-    const gl = this.gl, n = 5, verts = [], idx = [];
+    const gl = this.gl, n = 18, verts = [], idx = [];
     for (let j = 0; j <= n; j++) for (let i = 0; i <= n; i++) verts.push(-1 + 2 * i / n, -1 + 2 * j / n);
     for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
       const a = j * (n + 1) + i, b = a + 1, c = a + n + 1, d = c + 1;
@@ -402,6 +417,70 @@
     gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 4, gl.FLOAT, false, 32, 16); gl.vertexAttribDivisor(2, 1);
     gl.bindVertexArray(null);
     this.foot = { vao, ib: inst, max, indexCount: idx.length };
+  };
+
+  // Маска ямок под следами: 1024² RGBA8, два буфера (пинг-понг). Тайл 20×20 м следует за игроком.
+  Renderer.prototype._initSnowFoot = function () {
+    const gl = this.gl, size = 1024, tex = [], fbo = [];
+    for (let i = 0; i < 2; i++) {
+      const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, size, size, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      const f = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, f);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0);
+      gl.viewport(0, 0, size, size); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
+      tex.push(t); fbo.push(f);
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    this.snowFoot = { size, tex, fbo, idx: 0, center: [0, 0], has: false, dirty: false, stale: false, decayT: 0 };
+  };
+
+  const SNOW_FOOT_TILE = 20.0, SNOW_FOOT_TEXEL = SNOW_FOOT_TILE / 1024, SNOW_FOOT_DECAY_STEP = 0.45;
+  // Обновление маски ямок: сдвиг вслед за игроком ЦЕЛЫМИ текселями (texelFetch в шейдере — без размытия),
+  // затухание (полураспад 70 с — синхронно с засыпанием следа; 8-битная текстура копит его шагами ~0.45 с)
+  // и до 4 новых штампов. При телепорте/смене сезона маска очищается, чтобы не осталось дырок без патчей.
+  // Примечание: снег сдвигается на 0.5 текселя на круглый шаг (игрок не видит), зато копия маски точная.
+  Renderer.prototype._updateSnowFoot = function (eye, stamps) {
+    const gl = this.gl, SF = this.snowFoot, tile = SNOW_FOOT_TILE;
+    if (!SF) return 0;
+    const prev = SF.idx, dst = 1 - prev;
+    let sx = Math.round((eye[0] - SF.center[0]) / SNOW_FOOT_TEXEL), sz = Math.round((eye[1] - SF.center[1]) / SNOW_FOOT_TEXEL);
+    const jump = !SF.has || SF.stale || Math.abs(sx) > SF.size * 0.2 || Math.abs(sz) > SF.size * 0.2;
+    if (jump) {
+      for (let i = 0; i < 2; i++) {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, SF.fbo[i]);
+        gl.viewport(0, 0, SF.size, SF.size); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
+      }
+      sx = 0; sz = 0; SF.stale = false; SF.decayT = 0; SF.center[0] = eye[0]; SF.center[1] = eye[1];
+    } else { SF.center[0] += sx * SNOW_FOOT_TEXEL; SF.center[1] += sz * SNOW_FOOT_TEXEL; }
+    const src = jump ? 0 : prev, out = jump ? 0 : dst;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, SF.fbo[out]);
+    gl.viewport(0, 0, SF.size, SF.size);
+    gl.disable(gl.DEPTH_TEST); gl.depthMask(false); gl.disable(gl.BLEND);
+    const p = this.prog.snowFoot, u = p.set; gl.useProgram(p.p);
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, SF.tex[src]);
+    const decay = SF.decayT >= SNOW_FOOT_DECAY_STEP ? Math.pow(0.5, SF.decayT / 70) : 1;
+    u.tex('uPrev', 0); u.f('uDecay', decay); u.f('uTile', tile); u.v2('uCenter', SF.center[0], SF.center[1]);
+    if (p.u.uShiftTex) gl.uniform2i(p.u.uShiftTex, sx, sz);
+    const n = Math.min(4, stamps ? stamps.length : 0);
+    u.i('uCount', n);
+    if (p.u.uStA) {
+      const A = new Float32Array(16), B = new Float32Array(16);
+      for (let i = 0; i < n; i++) {
+        const s = stamps[i];
+        A[i * 4] = s.x; A[i * 4 + 1] = s.z; A[i * 4 + 2] = s.dx; A[i * 4 + 3] = s.dz;
+        B[i * 4] = s.yaw; B[i * 4 + 1] = 1; B[i * 4 + 2] = s.seed; B[i * 4 + 3] = 0;
+      }
+      gl.uniform4fv(p.u.uStA, A); if (p.u.uStB) gl.uniform4fv(p.u.uStB, B);
+    }
+    gl.bindVertexArray(this.vao.full.vao); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    gl.bindVertexArray(null);
+    SF.idx = out; SF.has = true; SF.decayT = jump ? 0 : (decay < 1 ? 0 : SF.decayT);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    return SF.tex[out];
   };
 
   Renderer.prototype._texture2D = function (source, opts) {
@@ -691,9 +770,12 @@
     const rotDeg = Math.acos(Math.max(-1, Math.min(1, this.smF[0] * cam.forward[0] + this.smF[1] * cam.forward[1] + this.smF[2] * cam.forward[2]))) * 57.2958;
     if (this.prevEye) {
       const dx = F.eye[0] - this.prevEye[0], dy = F.eye[1] - this.prevEye[1], dz = F.eye[2] - this.prevEye[2];
-      const rd = dx * cam.right[0] + dy * cam.right[1] + dz * cam.right[2];
-      const ud = dx * cam.up[0] + dy * cam.up[1] + dz * cam.up[2];
-      const fd = dx * cam.forward[0] + dy * cam.forward[1] + dz * cam.forward[2];
+      // Вертикальную качку (ход по сугробам + шаг) в перенос-смаз не подаём: иначе весь кадр целиком
+      // ездит вверх-вниз и снег «колышется как вода». Вертикаль оставляем только в лёгкой степени.
+      const vy = dy * 0.10;
+      const rd = dx * cam.right[0] + vy * cam.right[1] + dz * cam.right[2];
+      const ud = dx * cam.up[0] + vy * cam.up[1] + dz * cam.up[2];
+      const fd = dx * cam.forward[0] + vy * cam.forward[1] + dz * cam.forward[2];
       mbx = -0.5 * rd / (9.0 * cam.tanHalf * cam.aspect);
       mby = -0.5 * ud / (9.0 * cam.tanHalf);
       mbz = M.clamp(0.55 * fd / 9.0, -0.03, 0.05);
@@ -747,6 +829,20 @@
       shadowOn = 1;
     }
 
+    // Маска ямок под следами (зима) — обновляем до отрисовки террейна, он вырезает ямки по этой маске.
+    const footStamps = F.footStamps || [];
+    const SF = this.snowFoot;
+    let snowFootTex = SF ? SF.tex[SF.idx] : null;
+    if (winter && SF) {
+      SF.decayT += Math.min(0.1, Math.max(0, F.dt || 0.016));
+      if (footStamps.length || (!SF.has && F.footCount > 0)) SF.dirty = true;
+      if (SF.has) {
+        const sx = Math.round((F.eye[0] - SF.center[0]) / SNOW_FOOT_TEXEL), sz = Math.round((F.eye[2] - SF.center[1]) / SNOW_FOOT_TEXEL);
+        if (sx || sz || SF.decayT >= SNOW_FOOT_DECAY_STEP) SF.dirty = true;
+      }
+      if (SF.dirty) { snowFootTex = this._updateSnowFoot([F.eye[0], F.eye[2]], footStamps); SF.dirty = false; }
+    } else if (SF && SF.has) { SF.has = false; SF.stale = true; SF.decayT = 0; snowFootTex = SF.tex[SF.idx]; }
+
     // ---------- 1. Сцена ----------
     gl.bindFramebuffer(gl.FRAMEBUFFER, scene.fbo); gl.viewport(0, 0, w, h);
     gl.depthMask(true); gl.clearColor(0, 0, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
@@ -781,6 +877,11 @@
     u.f('uWinter', L.winter || 0); u.tex('uTrample', 5); u.f('uTrampleSize', F.trampleTile);
     u.tex('uTrailTex', 6); u.v4('uTrailMap', this.trails.map);
     u.tex('uShadowMap', 4);
+    const glowCol = [glowK, glowK * 0.53, glowK * 0.21];
+    const sfC = this.snowFoot ? this.snowFoot.center : [F.eye[0], F.eye[2]];
+    u.tex('uSnowFoot', 7); u.f('uSnowFootTile', SNOW_FOOT_TILE); u.v2('uSnowFootCenter', sfC[0], sfC[1]);
+    u.f('uSnowFootOn', winter && this.snowFoot ? 1 : 0); if (snowFootTex) this._bindTex(7, snowFootTex);
+    u.v3('uTowerGlowPos', glowPos); u.v3('uTowerGlowCol', glowCol);
     gl.bindVertexArray(this.vao.terrain.vao); gl.drawElements(gl.TRIANGLES, this.terrainIndexCount, gl.UNSIGNED_INT, 0);
     stats.drawCalls += 1; stats.triangles += this.terrainIndexCount / 3;
     gl.bindVertexArray(null);
@@ -795,6 +896,9 @@
       u.v4('uWind', wind); u.f('uCloudCover', cloudCover); u.f('uCloudShadow', cloudShadow);
       u.v3('uLightDir', L.lightDir); u.v3('uLightCol', L.lightCol); u.v3('uAmbTop', L.ambTop); u.v3('uAmbBot', L.ambBot);
       u.v3('uFogColor', L.fogColor); u.f('uFogDensity', L.fogDensity);
+      u.v3('uTowerGlowPos', glowPos); u.v3('uTowerGlowCol', glowCol);
+      u.tex('uSnowFoot', 7); u.v2('uSnowFootCenter', sfC[0], sfC[1]); u.f('uSnowFootTile', SNOW_FOOT_TILE); u.f('uSnowFootOn', 1);
+      if (snowFootTex) this._bindTex(7, snowFootTex);
       gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false);
       gl.enable(gl.POLYGON_OFFSET_FILL); gl.polygonOffset(-2, -6);
       gl.bindVertexArray(this.foot.vao);

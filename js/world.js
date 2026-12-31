@@ -59,7 +59,8 @@
     const dune = sstep(0.26, 0.80, a), crest = sstep(0.30, 0.78, b);
     const rip = Math.sin(qy * 0.42 + qx * 0.10 + b * 7.0 + a * 3.0) * 0.5 + 0.5;
     const d = dune * (1.15 + 0.85 * b + 0.45 * crest) + 0.42 * dune * crest + 0.36 * (b - 0.35) + 0.16 * (c - 0.5);
-    return Math.max(d, 0) + 0.022 * rip * dune;
+    // 1.70 — очень высокие сугробы: в среднем ~1.5 м, гребни до ~5 м (то же умножение в GLSL snowDrift).
+    return (Math.max(d, 0) + 0.022 * rip * dune) * 1.70;
   }
 
   const WEATHER_ORDER = ['clear', 'windy', 'rain', 'storm', 'winter', 'snowfall', 'blizzard'];
@@ -115,12 +116,15 @@
     // В метель мир заметно темнеет (~0.45 от дневной яркости), но днём это всё ещё свинцовый день, а не ночь.
     const dk = 1 - 0.58 * dark * winter;
 
-    // Солнце и луна как источники света (зимой — холодный белый свет и приглушённая луна).
+    // Солнце и луна как источники света (зимой — яркое почти белое солнце и приглушённая синяя луна).
+    // Видимость светил (sunVis/moonVis) обязательна и в зимней ветке: иначе ночью «солнце» под горизонтом
+    // перебивало луну по яркости, и зимние ночи оставались без направленного света вовсе.
     let sunCol = scale3(mix3([1.24, 0.46, 0.16], [1.18, 1.02, 0.82], sstep(0.03, 0.40, sunY)), sstep(-0.075, 0.035, sunY));
     let moonCol = scale3([0.25, 0.34, 0.56], sstep(0.0, 0.2, moonY) * 0.95);
     if (winter > 0.001) {
-      sunCol = mix3(sunCol, scale3([0.92, 0.98, 1.10], 0.72), winter);
-      moonCol = mix3(moonCol, scale3([0.30, 0.40, 0.62], 1.0), winter);
+      const sunVis = sstep(-0.075, 0.035, sunY), moonVis = sstep(0.0, 0.2, moonY);
+      sunCol = mix3(sunCol, scale3([1.10, 1.04, 0.96], sunVis * 1.10), winter);
+      moonCol = mix3(moonCol, scale3([0.17, 0.22, 0.36], moonVis), winter);
     }
     sunCol = scale3(sunCol, dk); moonCol = scale3(moonCol, dk);
     const sunPow = Math.max(sunCol[0], sunCol[1], sunCol[2]);
@@ -185,10 +189,10 @@
       // Метель: плотная свинцово-серая мгла, сходящаяся с туманом у горизонта (видимость ~35–50 м).
       // Днём мгла светлее снега под ногами (стена снега), ночью — тёмно-синяя, с едва читаемым силуэтом башни.
       if (blizzard > 0.001) {
-        const bzZen = mix3([0.018, 0.027, 0.058], [0.23, 0.27, 0.34], dayK);
-        const bzFog = mix3([0.046, 0.062, 0.104], [0.43, 0.47, 0.54], dayK);
-        const bzCL = mix3([0.055, 0.070, 0.105], [0.46, 0.50, 0.57], dayK);
-        const bzCS = mix3([0.016, 0.024, 0.044], [0.23, 0.26, 0.32], dayK);
+        const bzZen = mix3([0.024, 0.036, 0.072], [0.23, 0.27, 0.34], dayK);
+        const bzFog = mix3([0.078, 0.100, 0.155], [0.43, 0.47, 0.54], dayK);
+        const bzCL = mix3([0.085, 0.105, 0.150], [0.46, 0.50, 0.57], dayK);
+        const bzCS = mix3([0.024, 0.034, 0.058], [0.23, 0.26, 0.32], dayK);
         zen = mix3(zen, bzZen, blizzard * 0.92);
         hor = mix3(hor, bzFog, blizzard * 0.96);
         fog = mix3(fog, bzFog, blizzard * 0.98);
@@ -224,8 +228,8 @@
       ambBot = scale3(mix3(ambBot, wBot, winter), dk);
       // Снежная мгла днём подсвечивает снег рассеянным светом, чтобы земля не проваливалась в чёрное.
       if (blizzard > 0.001) {
-        const bzAmbT = mix3([0.060, 0.080, 0.135], [0.30, 0.33, 0.39], dayK);
-        const bzAmbB = mix3([0.042, 0.052, 0.080], [0.22, 0.24, 0.28], dayK);
+        const bzAmbT = mix3([0.075, 0.095, 0.155], [0.30, 0.33, 0.39], dayK);
+        const bzAmbB = mix3([0.052, 0.066, 0.105], [0.22, 0.24, 0.28], dayK);
         ambTop = mix3(ambTop, bzAmbT, blizzard * winter);
         ambBot = mix3(ambBot, bzAmbB, blizzard * winter);
       }

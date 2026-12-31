@@ -36,7 +36,7 @@
     autoWeatherIdx: 0, autoWeatherTimer: 46,
     yaw: 0.98, pitch: 0.015, // цель взгляда (мышь)
     camYaw: 0.98, camPitch: 0.015, // фактический взгляд камеры — плавно догоняет цель
-    x: 0, z: 0, vx: 0, vz: 0,
+    x: 0, z: 0, vx: 0, vz: 0, eyeDrift: 0,
     stepAccum: 0, stepSide: 1,
     time: 0, hintTimer: 0,
     flash: 0, nextLightning: 3.5, pulseT: 0, pulseV: 0,
@@ -45,7 +45,7 @@
     ghostTimer: 120, // кто-то бегом настигает сзади — ровно раз в 2 минуты
     blinkCount: 0, blinkT: 9, // смена сезона: счётчик и время текущего перехода (размытие + створки)
     trans: { active: false, t: 0, target: null, switched: false, toWinter: false, blur: 0, covered: 0, phase: 'idle' },
-    prints: [], printNext: 0, printArr: new Float32Array(384 * 8), printCount: 0, printAccum: 0, printSide: 1, // следы на снегу (инстансы)
+    prints: [], printNext: 0, printArr: new Float32Array(384 * 8), printCount: 0, printAccum: 0, printSide: 1, printQueue: [], // следы на снегу (инстансы) + новые штампы для маски ямок
     sensitivity: clamp((saved.sensitivity == null ? 100 : saved.sensitivity) / 100, 0.4, 2.4),
     fps: 60, frameMs: 16, cpuMs: 0, resScale: 1, loadScale: 1, adaptTimer: 3,
     nodes: null, nodeStats: null, renderStats: null, light: null,
@@ -144,7 +144,7 @@
     syncSeg(weatherRow, 'weather', id);
     if (fast) World.stepWeather(S.weather, S.weatherTarget, 1, 6);
   }
-  function clearPrints() { S.prints.length = 0; S.printNext = 0; S.printCount = 0; S.printAccum = 0; }
+  function clearPrints() { S.prints.length = 0; S.printNext = 0; S.printCount = 0; S.printAccum = 0; S.printQueue.length = 0; }
   // Мгновенное применение выбора погоды (в том числе в середине перехода, когда экран закрыт створками).
   function applyWeatherChoice(id, fast) {
     const Wt = World.WEATHER[id];
@@ -152,10 +152,11 @@
     if (Wt.winter) {
       const wasWinter = (S.weatherTarget.winter || 0) > 0.5;
       const dayT = World.dayTFromCycle(S.cycleTime);
-      // 5 всегда показывает зимний день; 6/7 из лета ночью тоже переводят время на день, внутри зимы — не трогают.
-      if (id === 'winter' || (!wasWinter && (dayT < 0.30 || dayT > 0.70))) S.cycleTime = World.cycleFromDayT(0.40);
+      // Из лета 5 всегда показывает зимний день, а 6/7 ночью тоже переводят время на день.
+      // Внутри зимы (5–7 между собой) время не прыгает, а параметры погоды плавно перетекают через stepWeather.
+      if (!wasWinter && (id === 'winter' || dayT < 0.30 || dayT > 0.70)) S.cycleTime = World.cycleFromDayT(0.40);
       if (S.autoWeather) { S.autoWeather = false; $('autoWeather').checked = false; S.save(); } // автопогода не должна выдёргивать из зимы
-      setWeather(id, true);
+      setWeather(id, fast === true);
     } else {
       setWeather(id, fast === true);
       clearPrints();
@@ -165,9 +166,10 @@
     const i = World.WEATHER_ORDER.indexOf(S.weatherId);
     chooseWeather(World.WEATHER_ORDER[(i + 1) % World.WEATHER_ORDER.length]);
   }
-  // Переход «лето ↔ зима»: 0.55 с створки слетаются и кадр размывается, 0.16 с экран закрыт (подмена погоды),
-  // 0.62 с створки разлетаются и размытие тает. Внутри одного сезона (1–4 между собой, 5–7 между собой) перехода нет.
-  const TR_IN = 0.55, TR_HOLD = 0.16, TR_OUT = 0.62, TR_TOTAL = TR_IN + TR_HOLD + TR_OUT;
+  // Переход «лето ↔ зима»: 0.55 с створки слетаются и кадр уходит в гауссово размытие; 1.0 с глаза закрыты
+  // (экран полностью чёрный, под створками подменяется сезон); 0.62 с створки разлетаются и размытие тает.
+  // Внутри одного сезона (1–4 между собой, 5–7 между собой) моргания нет — погода плавно перетекает в stepWeather.
+  const TR_IN = 0.55, TR_HOLD = 1.0, TR_OUT = 0.62, TR_TOTAL = TR_IN + TR_HOLD + TR_OUT;
   function chooseWeather(id) {
     const Wt = World.WEATHER[id];
     if (!Wt || S.trans.active) return;
@@ -175,24 +177,29 @@
     if (curW === tgtW) { applyWeatherChoice(id, tgtW); return; }
     S.trans = { active: true, t: 0, target: id, switched: false, toWinter: tgtW, blur: 0, covered: 0, phase: 'in' };
     S.blinkCount++; S.blinkT = 0;
+    lidTop.style.transform = 'translate3d(0,-103%,0)'; lidBot.style.transform = 'translate3d(0,103%,0)';
   }
   function updateTransition(dt) {
-    const tr = S.trans, t = tr.t;
+    const tr = S.trans;
     if (!tr.active) { if (tr.blur) tr.blur = 0; return; }
     tr.t += dt; S.blinkT = tr.t;
     if (!tr.switched && tr.t >= TR_IN) { tr.switched = true; applyWeatherChoice(tr.target, true); }
-    tr.blur = clamp(tr.t < TR_IN + TR_HOLD * 0.7 ? sstep(0, TR_IN * 0.94, tr.t) : 1 - sstep(TR_IN + TR_HOLD * 0.7, TR_TOTAL, tr.t), 0, 1);
-    let e; // e = 1 — створки полностью раздвинуты (за кадром), 0 — сомкнуты в середине экрана
+    let e, blur; // e = 1 — створки за кадром, 0 — сомкнуты в середине экрана
     if (tr.t < TR_IN) {
       const p = clamp(tr.t / TR_IN, 0, 1);
       e = 1 - (p < 0.5 ? 4 * p * p * p : 1 - Math.pow(-2 * p + 2, 3) / 2);
+      blur = sstep(0, TR_IN * 0.92, tr.t);
       tr.phase = 'in'; tr.covered = 0;
-    } else if (tr.t < TR_IN + TR_HOLD) { e = 0; tr.phase = 'hold'; tr.covered = 1; }
-    else {
+    } else if (tr.t < TR_IN + TR_HOLD) {
+      e = 0; blur = 1;
+      tr.phase = 'hold'; tr.covered = 1;
+    } else {
       const p = clamp((tr.t - TR_IN - TR_HOLD) / TR_OUT, 0, 1);
-      e = Math.pow(1 - p, 3);
+      e = 1 - Math.pow(1 - p, 3);     // из сомкнутого состояния (0) наружу (1): быстро в начале, мягко в конце
+      blur = 1 - sstep(0.08, 1, p);
       tr.phase = 'out'; tr.covered = 0;
     }
+    tr.blur = clamp(blur, 0, 1);
     const off = (103 * e).toFixed(2) + '%';
     lidTop.style.transform = 'translate3d(0,-' + off + ',0)';
     lidBot.style.transform = 'translate3d(0,' + off + ',0)';
@@ -210,6 +217,7 @@
     const p = S.prints[i];
     p.x = x; p.z = z; p.dx = dx; p.dz = dz; p.yaw = yaw; p.t = 0;
     p.seed = ((i * 0.6180339) % 1) * 100;
+    S.printQueue.push(p);
   }
   function updatePrints(dt) {
     const arr = S.printArr, den = PRINT_LIFE * (1 - PRINT_FILL);
@@ -638,8 +646,16 @@
     const cssW = global.innerWidth, cssH = global.innerHeight;
     const aspect = cssW / Math.max(1, cssH);
     // Камера идёт по тем же сугробам, что рисует GPU (World.snowDrift — точная копия GLSL snowDrift).
-    const driftY = winterOn ? (S.weather.winter || 0) * World.snowDrift(S.x, S.z) : 0;
-    const eye = [S.x, World.height(S.x, S.z) + driftY + 1.72 + bob, S.z];
+    // Высота — симметричное сглаживание сугроба вокруг игрока (крест радиусом 0.42 м), без фазовой задержки:
+    // мелкая рябь под ногами не превращается в «качку на волнах», а крупные надувы камера проходит честно.
+    let driftTarget = 0;
+    if (winterOn) {
+      const rr = 0.42;
+      driftTarget = (S.weather.winter || 0) * (0.34 * World.snowDrift(S.x, S.z) + 0.165 * (
+        World.snowDrift(S.x + rr, S.z) + World.snowDrift(S.x - rr, S.z) + World.snowDrift(S.x, S.z + rr) + World.snowDrift(S.x, S.z - rr)));
+    }
+    S.eyeDrift = driftTarget;
+    const eye = [S.x, World.height(S.x, S.z) + S.eyeDrift + 1.72 + bob, S.z];
     const cam = W.Renderer.computeCamera(eye, S.camYaw, S.camPitch, FOV, aspect);
     // Зимой пшеницы нет: квадродерево не строим и её проходы не рисуем (экономия CPU и GPU).
     if (winterOn) {
@@ -668,8 +684,9 @@
     S.renderStats = renderer.render({
       quality: q, cam, eye, light: L, weather: S.weather, time: S.time, dt,
       nodes: S.nodes, rain: rainNow, snow: S.weather.snow, trampleTile: TRAMPLE_TILE, figure: figRender,
-      gauss: S.trans.active ? S.trans.blur : 0, footCount: winterOn ? S.printCount : 0, footData: S.printArr
+      gauss: S.trans.active ? S.trans.blur : 0, footCount: winterOn ? S.printCount : 0, footData: S.printArr, footStamps: S.printQueue
     });
+    S.printQueue.length = 0;
     // Время JS-части кадра (сборка LOD-чанков, физика, подача команд WebGL). Всё остальное — GPU.
     S.cpuMs += (performance.now() - cpuT0 - S.cpuMs) * 0.08;
     if (S.renderStats) S.renderStats.cpuMs = S.cpuMs;
@@ -717,7 +734,7 @@
     transition(id) { chooseWeather(id); },
     blink() { chooseWeather((S.weatherTarget.winter || 0) > 0.5 ? 'clear' : 'winter'); },
     setRenderRes(v) { setRenderRes(Number(v)); },
-    teleport(x, z) { S.x = x; S.z = z; S.vx = S.vz = 0; },
+    teleport(x, z) { S.x = x; S.z = z; S.vx = S.vz = 0; S.eyeDrift = 0; },
     setYaw(yaw, pitch) { S.yaw = yaw; S.camYaw = yaw; if (pitch != null) { S.pitch = pitch; S.camPitch = pitch; } },
     setPaused(p) { if (p) openSettings(); else closeSettings(); },
     setQuality(id) { setQuality(id); },
