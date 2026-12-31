@@ -23,9 +23,45 @@
     storm: { id: 'storm', name: 'Гроза', wind: 1.05, rain: 1.0, storm: 0.92, cloud: 0.16, fog: 2.15, gust: 1.0, snow: 0, winter: 0, dark: 0 },
     // Зима: snow — интенсивность снегопада, winter — снежный покров, dark — «тёмная метель».
     winter: { id: 'winter', name: 'Зима', wind: 0.22, rain: 0, storm: 0, cloud: 0.46, fog: 1.15, gust: 0.25, snow: 0, winter: 1, dark: 0 },
-    snowfall: { id: 'snowfall', name: 'Снегопад', wind: 0.42, rain: 0, storm: 0, cloud: 0.20, fog: 1.9, gust: 0.40, snow: 0.72, winter: 1, dark: 0 },
-    blizzard: { id: 'blizzard', name: 'Метель', wind: 1.35, rain: 0, storm: 0.25, cloud: 0.08, fog: 5.2, gust: 1.30, snow: 1.0, winter: 1, dark: 0.80 }
+    snowfall: { id: 'snowfall', name: 'Снегопад', wind: 0.52, rain: 0, storm: 0, cloud: 0.16, fog: 2.25, gust: 0.5, snow: 0.82, winter: 1, dark: 0 },
+    blizzard: { id: 'blizzard', name: 'Метель', wind: 1.70, rain: 0, storm: 0.45, cloud: 0.05, fog: 6.3, gust: 1.55, snow: 1.0, winter: 1, dark: 0.88 }
   };
+  // Точная JS-копия GLSL snowDrift (COMMON в shaders.js): по ней камера идёт по тем же сугробам, что рисует GPU.
+  const fract = (x) => x - Math.floor(x);
+  function hash12(x, y) {
+    let px = fract(x * 0.1031), py = fract(y * 0.1031);
+    const d = px * (py + 33.33) + py * (px + 33.33) + px * (px + 33.33);
+    px += d; py += d;
+    return fract((px + py) * px);
+  }
+  function vnoise(x, y) {
+    const ix = Math.floor(x), iy = Math.floor(y);
+    let fx = x - ix, fy = y - iy;
+    fx = fx * fx * (3 - 2 * fx); fy = fy * fy * (3 - 2 * fy);
+    const a = hash12(ix, iy), b = hash12(ix + 1, iy), c = hash12(ix, iy + 1), d = hash12(ix + 1, iy + 1);
+    const top = a + (b - a) * fx, bot = c + (d - c) * fx;
+    return top + (bot - top) * fy;
+  }
+  function fbm3(x, y) {
+    let v = 0, a = 0.5;
+    for (let i = 0; i < 3; i++) {
+      v += a * vnoise(x, y);
+      const nx = 1.6 * x - 1.2 * y + 1.7, ny = 1.2 * x + 1.6 * y + 9.2;
+      x = nx; y = ny; a *= 0.5;
+    }
+    return v / 0.875;
+  }
+  function snowDrift(px, pz) {
+    const qx = px * 0.82 + pz * 0.57, qy = -px * 0.57 + pz * 0.82;
+    const a = fbm3(qx * 0.030 + 1.7, qy * 0.050 + 4.2);
+    const b = fbm3(qx * 0.075 + 8.1, qy * 0.110 + 2.3);
+    const c = fbm3(qx * 0.17 + 2.4, qy * 0.23 + 6.6);
+    const dune = sstep(0.26, 0.80, a), crest = sstep(0.30, 0.78, b);
+    const rip = Math.sin(qy * 0.42 + qx * 0.10 + b * 7.0 + a * 3.0) * 0.5 + 0.5;
+    const d = dune * (1.15 + 0.85 * b + 0.45 * crest) + 0.42 * dune * crest + 0.36 * (b - 0.35) + 0.16 * (c - 0.5);
+    return Math.max(d, 0) + 0.022 * rip * dune;
+  }
+
   const WEATHER_ORDER = ['clear', 'windy', 'rain', 'storm', 'winter', 'snowfall', 'blizzard'];
   const AUTO_WEATHER = ['clear', 'windy', 'clear', 'rain', 'windy', 'storm', 'rain', 'windy'];
 
@@ -71,11 +107,13 @@
     const dayK = sstep(-0.06, 0.22, sunY);
     const nightK = 1 - sstep(-0.16, 0.02, sunY);
     const goldK = Math.exp(-Math.pow((sunY - 0.06) / 0.17, 2));
-    const st = clamp(weather.storm, 0, 1), rain = clamp(weather.rain, 0, 1), wind = clamp(weather.wind, 0, 1.2);
-    const overcast = clamp(st * 0.86 + rain * 0.22, 0, 1);
+    const st = clamp(weather.storm, 0, 1), rain = clamp(weather.rain, 0, 1), wind = clamp(weather.wind, 0, 1.7);
     // Зима: winter — снежный покров (0..1), snow — снегопад, dark — «тёмная метель».
     const winter = clamp(weather.winter || 0, 0, 1), snow = clamp(weather.snow || 0, 0, 1), dark = clamp(weather.dark || 0, 0, 1);
-    const dk = 1 - 0.80 * dark * winter;
+    const blizzard = clamp(dark * winter, 0, 1);
+    const overcast = clamp(st * 0.86 + rain * 0.22 + snow * 0.22 * winter, 0, 1);
+    // В метель мир заметно темнеет (~0.45 от дневной яркости), но днём это всё ещё свинцовый день, а не ночь.
+    const dk = 1 - 0.58 * dark * winter;
 
     // Солнце и луна как источники света (зимой — холодный белый свет и приглушённая луна).
     let sunCol = scale3(mix3([1.24, 0.46, 0.16], [1.18, 1.02, 0.82], sstep(0.03, 0.40, sunY)), sstep(-0.075, 0.035, sunY));
@@ -89,8 +127,9 @@
     const moonPow = Math.max(moonCol[0], moonCol[1], moonCol[2]);
     const useSun = sunPow >= moonPow;
     const lightDir = useSun ? sunDir : moonDir;
-    const lightCol = scale3(useSun ? sunCol : moonCol, 1 - overcast * 0.72);
-    const shadowStrength = (useSun ? sstep(0.02, 0.12, sunY) : sstep(0.04, 0.2, moonY)) * (1 - overcast * 0.65);
+    const lightCol = scale3(useSun ? sunCol : moonCol, (1 - overcast * 0.72) * (1 - 0.5 * blizzard));
+    // В снегопад и метель солнце закрыто: карта теней не считается и не рисуется (экономия кадра).
+    const shadowStrength = (useSun ? sstep(0.02, 0.12, sunY) : sstep(0.04, 0.2, moonY)) * (1 - overcast * 0.65) * (1 - snow * 0.85 * winter) * (1 - blizzard);
 
     // Небо: ночь → день → золотой час.
     let zen = mix3([0.006, 0.011, 0.035], [0.065, 0.23, 0.66], dayK);
@@ -120,7 +159,7 @@
     cloudShade = mix3(cloudShade, scale3([0.036, 0.042, 0.058], lumDay + 0.08), overcast * 0.88);
     cloudRim = mix3(cloudRim, scale3([0.32, 0.35, 0.42], lumDay + 0.08), overcast * 0.8);
 
-    // Зимняя палитра: холодное небо, светлая дымка, серо-белые облака; в метель всё темнеет.
+    // Зимняя палитра: холодное небо, светлая дымка, серо-белые облака; в метель всё темнеет и уходит в свинцовую мглу.
     if (winter > 0.001) {
       const wZen = mix3([0.011, 0.017, 0.044], [0.21, 0.32, 0.52], dayK);
       const wHor = mix3([0.045, 0.062, 0.108], [0.70, 0.79, 0.90], dayK);
@@ -134,6 +173,29 @@
       cloudLit = scale3(mix3(cloudLit, wCL, winter), dk);
       cloudShade = scale3(mix3(cloudShade, wCS, winter), dk);
       cloudRim = scale3(mix3(cloudRim, wCR, winter), dk);
+      // Снегопад: ровное молочно-серое небо и горизонт, без солнечных пятен.
+      const sf = clamp(snow * (1 - blizzard), 0, 1);
+      const sfZen = scale3([0.34, 0.40, 0.50], 0.42 + 0.58 * dayK);
+      const sfFog = scale3([0.62, 0.68, 0.78], 0.36 + 0.64 * dayK);
+      zen = mix3(zen, scale3(sfZen, dk), sf * 0.72);
+      hor = mix3(hor, scale3(sfFog, dk), sf * 0.80);
+      fog = mix3(fog, scale3(sfFog, dk), sf * 0.82);
+      cloudLit = mix3(cloudLit, scale3([0.56, 0.62, 0.72], 0.42 + 0.58 * dayK), sf * 0.75);
+      cloudShade = mix3(cloudShade, scale3([0.24, 0.29, 0.38], 0.42 + 0.58 * dayK), sf * 0.75);
+      // Метель: плотная свинцово-серая мгла, сходящаяся с туманом у горизонта (видимость ~35–50 м).
+      // Днём мгла светлее снега под ногами (стена снега), ночью — тёмно-синяя, с едва читаемым силуэтом башни.
+      if (blizzard > 0.001) {
+        const bzZen = mix3([0.018, 0.027, 0.058], [0.23, 0.27, 0.34], dayK);
+        const bzFog = mix3([0.046, 0.062, 0.104], [0.43, 0.47, 0.54], dayK);
+        const bzCL = mix3([0.055, 0.070, 0.105], [0.46, 0.50, 0.57], dayK);
+        const bzCS = mix3([0.016, 0.024, 0.044], [0.23, 0.26, 0.32], dayK);
+        zen = mix3(zen, bzZen, blizzard * 0.92);
+        hor = mix3(hor, bzFog, blizzard * 0.96);
+        fog = mix3(fog, bzFog, blizzard * 0.98);
+        cloudLit = mix3(cloudLit, bzCL, blizzard * 0.9);
+        cloudShade = mix3(cloudShade, bzCS, blizzard * 0.9);
+        cloudRim = mix3(cloudRim, bzCL, blizzard * 0.9);
+      }
     }
 
     if (flash > 0) {
@@ -160,9 +222,16 @@
       const wBot = mix3([0.050, 0.060, 0.092], [0.30, 0.33, 0.39], dayK);
       ambTop = scale3(mix3(ambTop, wTop, winter), dk);
       ambBot = scale3(mix3(ambBot, wBot, winter), dk);
+      // Снежная мгла днём подсвечивает снег рассеянным светом, чтобы земля не проваливалась в чёрное.
+      if (blizzard > 0.001) {
+        const bzAmbT = mix3([0.060, 0.080, 0.135], [0.30, 0.33, 0.39], dayK);
+        const bzAmbB = mix3([0.042, 0.052, 0.080], [0.22, 0.24, 0.28], dayK);
+        ambTop = mix3(ambTop, bzAmbT, blizzard * winter);
+        ambBot = mix3(ambBot, bzAmbB, blizzard * winter);
+      }
     }
 
-    const snowFog = 0.0010 * snow + 0.0016 * dark;
+    const snowFog = 0.0011 * snow + 0.0017 * dark;
     const fogDensity = (0.00032 + 0.00007 * nightK + 0.00034 * rain + 0.00052 * st + snowFog) * weather.fog * (1 + 0.25 * wind * weather.gust);
     const wetness = clamp(rain * 1.25, 0, 1);
 
@@ -178,7 +247,7 @@
 
     return {
       sunDir, moonDir, sunY, moonY, lightDir, lightCol, shadowStrength, dayK, nightK, goldK: goldK * (1 - winter),
-      overcast, wetness, winter, snow, dark,
+      overcast, wetness, winter, snow, dark, blizzard, beacon: clamp(blizzard * 1.15, 0, 1),
       zenith: zen, horizon: hor, fogColor: fog, fogDensity,
       cloudLit, cloudShade, cloudRim, cloudThreshold: weather.cloud, stars, cloudSpeed,
       ambTop, ambBot, sunCol, moonCol, flash: flash || 0,
@@ -239,6 +308,6 @@
 
   W.World = {
     DAY_SECONDS, NIGHT_SECONDS, CYCLE_SECONDS, WEATHER, WEATHER_ORDER, AUTO_WEATHER, QUALITY, LOD_DENSITY,
-    height, newWeatherState, stepWeather, dayTFromCycle, cycleFromDayT, clockString, lightState, buildWheatNodes
+    height, snowDrift, newWeatherState, stepWeather, dayTFromCycle, cycleFromDayT, clockString, lightState, buildWheatNodes
   };
 })(window);

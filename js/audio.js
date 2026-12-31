@@ -124,6 +124,9 @@
     N.rainLow = this._loopNoise('lowpass', 520, 0.5, 0.0);
     N.rumble = this._loopNoise('lowpass', 85, 0.6, 0.0);
     N.night = this._loopNoise('bandpass', 4300, 7.5, 0.0);
+    // Метель: низкий гул шквала и свистящий вой в проводах/ушах (узкий резонансный bandpass).
+    N.gale = this._loopNoise('lowpass', 230, 0.7, 0.0);
+    N.howl = this._loopNoise('bandpass', 540, 2.4, 0.0);
 
     // Пульсация «сверчков»: медленная синусоида модулирует громкость ночного слоя.
     const lfo = ctx.createOscillator(); lfo.frequency.value = 13.0;
@@ -138,6 +141,14 @@
     N.windLfo2 = ctx.createOscillator(); N.windLfo2.frequency.value = 0.31;
     N.windLfo2G = ctx.createGain(); N.windLfo2G.gain.value = 160;
     N.windLfo2.connect(N.windLfo2G); N.windLfo2G.connect(N.wind.f.frequency); N.windLfo2.start();
+
+    // Вой метели: частота резонанса «гуляет» (завывания), а громкость порывисто дышит.
+    N.howlLfo = ctx.createOscillator(); N.howlLfo.frequency.value = 0.23;
+    N.howlLfoG = ctx.createGain(); N.howlLfoG.gain.value = 150;
+    N.howlLfo.connect(N.howlLfoG); N.howlLfoG.connect(N.howl.f.frequency); N.howlLfo.start();
+    N.galeLfo = ctx.createOscillator(); N.galeLfo.frequency.value = 0.37;
+    N.galeLfoG = ctx.createGain(); N.galeLfoG.gain.value = 0.045;
+    N.galeLfo.connect(N.galeLfoG); N.galeLfoG.connect(N.howl.g.gain); N.galeLfo.start();
   };
 
   AudioEngine.prototype.setWeather = function (w) {
@@ -149,15 +160,21 @@
   AudioEngine.prototype._applyWeather = function (instant) {
     const ctx = this.ctx, N = this.nodes, t = ctx.currentTime, w = this.wx, k = instant ? 0.001 : 0.5;
     const set = (param, v) => { param.cancelScheduledValues(t); param.setTargetAtTime(v, t, k); };
-    const wind = clamp(w.wind, 0, 1.4);
-    set(N.wind.g.gain, 0.025 + wind * 0.13);
-    set(N.wind.f.frequency, 240 + wind * 560);
+    const wind = clamp(w.wind || 0, 0, 1.7);
+    const bz = clamp(w.blizzard || 0, 0, 1); // 0..1 — сила метели (гул, вой, свист)
+    set(N.wind.g.gain, 0.025 + wind * 0.12 + bz * 0.06);
+    set(N.wind.f.frequency, 240 + wind * 340 + bz * 140);
     set(N.wind.f.Q, 0.55 + wind * 0.5);
-    set(N.windHi.g.gain, wind * (0.012 + w.gust * 0.03));
-    set(N.rain.g.gain, w.rain * 0.26);
-    set(N.rainLow.g.gain, w.rain * 0.10);
-    set(N.rumble.g.gain, w.storm * 0.18);
-    set(N.night.g.gain, w.night * 0.024 * (1 - clamp(w.rain * 1.1, 0, 0.92)));
+    set(N.windHi.g.gain, wind * (0.012 + (w.gust || 0) * 0.03) + bz * 0.075);
+    set(N.gale.g.gain, bz * 0.34);
+    set(N.gale.f.frequency, 190 + bz * 90);
+    set(N.howl.g.gain, bz * 0.19);
+    set(N.howl.f.frequency, 470 + bz * 300);
+    set(N.howl.f.Q, 1.8 + bz * 4.2);
+    set(N.rain.g.gain, (w.rain || 0) * 0.26);
+    set(N.rainLow.g.gain, (w.rain || 0) * 0.10);
+    set(N.rumble.g.gain, (w.storm || 0) * 0.18);
+    set(N.night.g.gain, (w.night || 0) * 0.024 * (1 - clamp((w.rain || 0) * 1.1, 0, 0.92)));
   };
 
   // ---------- Шаги ----------

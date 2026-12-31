@@ -271,6 +271,7 @@
       rain: mk(S.RAIN_VS, S.RAIN_FS, 'rain'),
       splash: mk(S.SPLASH_VS, S.SPLASH_FS, 'splash'),
       snow: mk(S.SNOW_VS, S.SNOW_FS, 'snow'),
+      foot: mk(S.FOOT_VS, S.FOOT_FS, 'foot'),
       figure: mk(S.FIGURE_VS, S.FIGURE_FS, 'figure'),
       tower: mk(S.TOWER_VS, S.TOWER_FS, 'tower'),
       towerGlow: mk(S.TOWERGLOW_VS, S.TOWERGLOW_FS, 'towerGlow'),
@@ -279,6 +280,7 @@
       final: mk(S.FULLSCREEN_VS, S.FINAL_FS, 'final')
     };
     this._initGeometry();
+    this._initFootprints();
     this._initTextures();
     this._initTrample();
     this._initTrails();
@@ -380,6 +382,26 @@
       ], arr, null);
       this.towerVerts = n;
     }
+  };
+
+  // Следы на снегу: сетка патча 5×5 (инстансится на каждый отпечаток) + динамический буфер инстансов.
+  Renderer.prototype._initFootprints = function () {
+    const gl = this.gl, n = 5, verts = [], idx = [];
+    for (let j = 0; j <= n; j++) for (let i = 0; i <= n; i++) verts.push(-1 + 2 * i / n, -1 + 2 * j / n);
+    for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
+      const a = j * (n + 1) + i, b = a + 1, c = a + n + 1, d = c + 1;
+      idx.push(a, c, b, b, c, d);
+    }
+    const vao = gl.createVertexArray(); gl.bindVertexArray(vao);
+    const vb = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, vb); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(verts), gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 8, 0);
+    const ibo = gl.createBuffer(); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(idx), gl.STATIC_DRAW);
+    const max = 384;
+    const inst = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, inst); gl.bufferData(gl.ARRAY_BUFFER, max * 32, gl.DYNAMIC_DRAW);
+    gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 32, 0); gl.vertexAttribDivisor(1, 1);
+    gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 4, gl.FLOAT, false, 32, 16); gl.vertexAttribDivisor(2, 1);
+    gl.bindVertexArray(null);
+    this.foot = { vao, ib: inst, max, indexCount: idx.length };
   };
 
   Renderer.prototype._texture2D = function (source, opts) {
@@ -586,7 +608,10 @@
     const bw = Math.max(4, Math.floor(w / 4)), bh = Math.max(4, Math.floor(h / 4));
     this.targets.bloomA = this._colorTarget(bw, bh, false, this.hdr);
     this.targets.bloomB = this._colorTarget(bw, bh, false, this.hdr);
-    for (const k of ['scene', 'bloomA', 'bloomB']) this._freeTarget(old[k]);
+    const sw = Math.max(8, Math.floor(w / 2)), sh = Math.max(8, Math.floor(h / 2));
+    this.targets.softA = this._colorTarget(sw, sh, false, this.hdr);
+    this.targets.softB = this._colorTarget(sw, sh, false, this.hdr);
+    for (const k of ['scene', 'bloomA', 'bloomB', 'softA', 'softB']) this._freeTarget(old[k]);
     this.ensureShadow(q.shadowSize);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   };
@@ -631,20 +656,23 @@
     const gl = this.gl, q = F.quality, cam = F.cam, L = F.light, Wx = F.weather;
     const scene = this.targets.scene, bloomA = this.targets.bloomA, bloomB = this.targets.bloomB;
     if (!scene) return null;
-    const w = this.width, h = this.height, stats = { drawCalls: 0, triangles: 0, instances: 0, shadowCasters: 0 };
+    const w = this.width, h = this.height, stats = { drawCalls: 0, triangles: 0, instances: 0, shadowCasters: 0, footprints: 0 };
     const wind = [L.windDir[0], L.windDir[1], L.windStrength, L.gust];
     const time = F.time;
     const cloudCover = M.clamp(1 - (Wx.cloud - 0.25) / 0.35, 0, 1);
     const cloudShadow = 0.5;
+    const winter = (L.winter || 0) > 0.5;
+    const beacon = L.beacon || 0;      // огонь башни-маяка в метель (пробивает мглу и днём)
+    const blizz = L.blizzard || 0;
+    const gauss = M.clamp(F.gauss || 0, 0, 1);
 
-    // Свет бойницы башни: мировая точка огня и его сила (днём почти 0, ночью ~1). Общий для камня,
-    // ореола и тёплых бликов на колосьях в стороне башни.
+    // Свет бойницы башни: мировая точка огня и его сила (днём почти 0, ночью ~1, в метель — маяк).
     let glowPos = [0, 0, 0], glowK = 0;
     if (global.WHEAT_TOWER) {
       const tw = global.WHEAT_TOWER, ty = W.World.height(tw.x, tw.z) - 0.45, wr = tw.winR * 1.07;
       glowPos = [tw.x + Math.cos(tw.winA) * wr, ty + tw.winZ, tw.z - Math.sin(tw.winA) * wr];
       const gf = 0.86 + 0.10 * Math.sin(time * 6.7 + 1.1) * Math.sin(time * 2.9 + 0.4) + 0.05 * Math.sin(time * 11.3 + 0.3) + 0.03 * Math.sin(time * 19.0 + 2.2);
-      glowK = (0.04 + 1.0 * L.nightK) * gf;
+      glowK = (0.04 + 1.0 * L.nightK + 1.4 * beacon) * gf;
     }
 
     // Моушен-блюр: поворот — перепроекцией лучей в сглаженный «предыдущий» взгляд (считается в FINAL_FS),
@@ -683,7 +711,8 @@
 
     // ---------- 0. Тени ----------
     let shadowOn = 0, shadowVP = null;
-    const useShadow = !!(q.shadows && L.shadowStrength > 0.03 && L.lightDir[1] > 0.045);
+    // Зимой пшеницы нет (её не рисуем вовсе), а башня теней не отбрасывает — карта теней не нужна.
+    const useShadow = !!(q.shadows && !winter && L.shadowStrength > 0.03 && L.lightDir[1] > 0.045);
     const sh = useShadow ? this.ensureShadow(q.shadowSize) : this.shadow;
     if (useShadow) {
       const ld = L.lightDir, fx = cam.forward[0], fz = cam.forward[2], fl = Math.hypot(fx, fz) || 1;
@@ -756,7 +785,27 @@
     stats.drawCalls += 1; stats.triangles += this.terrainIndexCount / 3;
     gl.bindVertexArray(null);
 
-    // Пшеница: объёмный LOD0
+    // Следы на снегу: патчи-деформации поверх сугроба (только при снежном покрове).
+    if (winter && F.footCount > 0 && F.footData) {
+      const fc = Math.min(F.footCount, this.foot.max);
+      p = this.prog.foot; u = p.set; gl.useProgram(p.p);
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.foot.ib);
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, F.footData, 0, fc * 8);
+      u.m4('uVP', cam.vp); u.v3('uCam', F.eye); u.f('uWinter', L.winter || 0); u.f('uTime', time);
+      u.v4('uWind', wind); u.f('uCloudCover', cloudCover); u.f('uCloudShadow', cloudShadow);
+      u.v3('uLightDir', L.lightDir); u.v3('uLightCol', L.lightCol); u.v3('uAmbTop', L.ambTop); u.v3('uAmbBot', L.ambBot);
+      u.v3('uFogColor', L.fogColor); u.f('uFogDensity', L.fogDensity);
+      gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false);
+      gl.enable(gl.POLYGON_OFFSET_FILL); gl.polygonOffset(-2, -6);
+      gl.bindVertexArray(this.foot.vao);
+      gl.drawElementsInstanced(gl.TRIANGLES, this.foot.indexCount, gl.UNSIGNED_SHORT, 0, fc);
+      gl.bindVertexArray(null);
+      gl.disable(gl.POLYGON_OFFSET_FILL); gl.depthMask(true); gl.disable(gl.BLEND);
+      stats.drawCalls += 1; stats.triangles += fc * (this.foot.indexCount / 3); stats.footprints = fc;
+    }
+
+    // Пшеница: объёмный LOD0 и карточки LOD1..4. Зимой поле убрано — проходы пропускаем целиком.
+    if (!winter) {
     p = this.prog.solid; u = p.set; gl.useProgram(p.p);
     u.m4('uVP', cam.vp); u.v3('uCam', F.eye); u.f('uTime', time); u.v4('uWind', wind);
     u.v3('uLightDir', L.lightDir); u.v3('uLightCol', L.lightCol); u.v3('uAmbTop', L.ambTop); u.v3('uAmbBot', L.ambBot);
@@ -798,6 +847,7 @@
       stats.drawCalls++; stats.instances += n.count; stats.triangles += n.count * c.tris;
     }
     gl.bindVertexArray(null);
+    }
 
     // Каменная башня-ориентир вдали: одна отрисовка (~2 тыс. треугольников), отсечение по пирамиде видимости.
     if (this.vao.tower && global.WHEAT_TOWER) {
@@ -811,6 +861,7 @@
         u.v3('uLightDir', L.lightDir); u.v3('uLightCol', L.lightCol); u.v3('uAmbTop', L.ambTop); u.v3('uAmbBot', L.ambBot);
         u.v3('uFogColor', L.fogColor); u.f('uFogDensity', L.fogDensity); u.f('uTime', time); u.v4('uWind', wind);
         u.f('uCloudCover', cloudCover); u.f('uCloudShadow', cloudShadow); u.f('uFlash', L.flash); u.f('uNightK', L.nightK); u.f('uWinter', L.winter || 0);
+        u.f('uBeacon', beacon);
         u.f('uWinA', tw.winA); u.f('uWinZ', tw.winZ); u.f('uWinR', tw.winR);
         u.tex('uStoneTex', 0); this._bindTex(0, this.tex.stone);
         gl.bindVertexArray(this.vao.tower.vao);
@@ -822,7 +873,8 @@
         // плавно превращается в круглый источник света: размеры по осям уравниваются,
         // форма становится изометричной, чтобы издалека огонь не выглядел прямоугольным столбиком.
         const gd = Math.hypot(F.eye[0] - gx, F.eye[1] - gy, F.eye[2] - gz);
-        const gfog = Math.exp(-Math.pow(gd * L.fogDensity, 1.3));
+        // В метель огонь башни-маяка пробивает мглу почти без ослабления — тёплый огонёк виден даже за сотни метров днём.
+        const gfog = Math.exp(-Math.pow(gd * L.fogDensity * (1 - 0.92 * beacon), 1.3));
         // Пламя вблизи заметно колышется, но с расстояния (за 100+ м) его неровности сглаживаются:
         // вдали яркость огонька почти ровная, иначе он выглядит как мигающая лампочка.
         const nearK = Math.min(1, Math.max(0, (gd - 14) / 90)); // 0 вплотную, 1 вдали
@@ -845,17 +897,17 @@
         const offX = (dxn * cam.right[0] + dyn * cam.right[1] + dzn * cam.right[2]) / (cam.tanHalf * cam.aspect);
         const offY = (dxn * cam.up[0] + dyn * cam.up[1] + dzn * cam.up[2]) / cam.tanHalf;
         const camTurn = Math.atan2(cam.forward[0], cam.forward[2]) + 0.7 * Math.asin(Math.max(-1, Math.min(1, cam.forward[1])));
-        const glowA = Math.min(1.6, (0.03 + 1.05 * L.nightK) * gflick * gfog * (0.30 + 0.70 * nearK)) * (0.04 + 0.96 * faceK);
-        // Блик-«призрак» в объективе: виден, когда огонёк в кадре и смещён от центра взгляда.
+        const glowA = Math.min(2.4, (0.03 + 1.05 * L.nightK + 1.55 * beacon) * gflick * gfog * (0.28 + 0.72 * nearK)) * (0.04 + 0.96 * faceK);
+        // Блик-«призрак» в объективе: виден, когда огонёк в кадре и смещён от центра взгляда (в метель — и днём).
         const inFront = dxn * cam.forward[0] + dyn * cam.forward[1] + dzn * cam.forward[2] > 0.05;
         if (inFront && glowA > 0.01) {
           const offLen = Math.hypot(offX, offY);
           flareX = Math.min(1, Math.max(0, 0.5 + offX * 0.5));
           flareY = Math.min(1, Math.max(0, 0.5 + offY * 0.5));
-          flareK = Math.min(1, offLen * 0.9) * faceK * L.nightK * gfog * (0.55 + 0.45 * nearK);
+          flareK = Math.min(1, offLen * 0.9) * faceK * Math.max(L.nightK, beacon) * gfog * (0.55 + 0.45 * nearK);
         }
         if (glowA > 0.01) {
-          const gr = 1.5 + gd * 0.028; // половина стороны квада ореола вдали
+          const gr = (1.5 + gd * 0.028) * (1 + 0.45 * beacon); // половина стороны квада ореола вдали (в метель шире)
           const gw = ((0.40 + gd * 0.0075) * (1 - farK) + gr * farK) * (0.80 + 0.20 * faceK);
           const gh = ((1.30 + gd * 0.0125) * (1 - farK) + gr * farK) * (0.92 + 0.08 * faceK);
           const pg = this.prog.towerGlow, ug = pg.set; gl.useProgram(pg.p);
@@ -914,12 +966,13 @@
     if (F.snow > 0.01) {
       const sn = Math.min(1, F.snow);
       p = this.prog.snow; u = p.set; gl.useProgram(p.p);
-      const bl = 0.50 + 0.44 * L.dayK, dkS = 1 - 0.32 * (L.dark || 0); // в тёмной метели хлопья приглушённо-серые
-      u.m4('uVP', cam.vp); u.v3('uCam', F.eye); u.f('uTime', time); u.v4('uWind', wind); u.f('uSnow', sn);
-      u.v3('uSnowCol', [0.80 * bl * dkS + 0.14, 0.86 * bl * dkS + 0.14, 0.98 * bl * dkS + 0.16]);
+      const bl = 0.58 + 0.40 * L.dayK, dkS = 1 - 0.20 * (L.dark || 0); // в метели хлопья чуть приглушённее, но светлее мглы
+      u.m4('uVP', cam.vp); u.v3('uCam', F.eye); u.f('uTime', time); u.v4('uWind', wind); u.f('uSnow', sn); u.f('uBlizz', blizz);
+      u.v3('uSnowCol', [0.82 * bl * dkS + 0.15, 0.88 * bl * dkS + 0.15, 0.99 * bl * dkS + 0.17]);
       gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false);
       gl.bindVertexArray(this.vao.rain.vao);
-      const snCount = Math.max(1, Math.round(q.rainCount * (0.55 + 0.45 * sn)));
+      // В метель частиц почти вдвое больше (густой снег стеной + низовая позёмка); в снегопад — тоже заметно гуще.
+      const snCount = Math.max(1, Math.round(q.rainCount * (0.68 + 0.58 * sn) * (1 + 0.9 * blizz)));
       gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, snCount);
       gl.bindVertexArray(null);
       stats.drawCalls += 1; stats.triangles += snCount * 2;
@@ -927,22 +980,37 @@
     }
 
     // ---------- 2. Bloom ----------
-    gl.bindFramebuffer(gl.FRAMEBUFFER, bloomA.fbo); gl.viewport(0, 0, bloomA.w, bloomA.h);
     gl.disable(gl.DEPTH_TEST); gl.depthMask(false); gl.disable(gl.BLEND);
-    p = this.prog.bright; u = p.set; gl.useProgram(p.p);
-    this._bindTex(0, scene.tex); u.tex('uScene', 0); u.f('uThreshold', 0.92);
-    gl.bindVertexArray(this.vao.full.vao); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-    p = this.prog.blur; u = p.set; gl.useProgram(p.p); u.tex('uTex', 0);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, bloomB.fbo); this._bindTex(0, bloomA.tex); u.v2('uDir', 1.0 / bloomA.w, 0.0); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, bloomA.fbo); this._bindTex(0, bloomB.tex); u.v2('uDir', 0.0, 1.0 / bloomA.h); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, bloomB.fbo); this._bindTex(0, bloomA.tex); u.v2('uDir', 1.8 / bloomA.w, 0.0); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, bloomA.fbo); this._bindTex(0, bloomB.tex); u.v2('uDir', 0.0, 1.8 / bloomA.h); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    gl.bindVertexArray(this.vao.full.vao);
+    if (q.bloom) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, bloomA.fbo); gl.viewport(0, 0, bloomA.w, bloomA.h);
+      p = this.prog.bright; u = p.set; gl.useProgram(p.p);
+      this._bindTex(0, scene.tex); u.tex('uScene', 0); u.f('uThreshold', 0.92);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      p = this.prog.blur; u = p.set; gl.useProgram(p.p); u.tex('uTex', 0);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, bloomB.fbo); this._bindTex(0, bloomA.tex); u.v2('uDir', 1.0 / bloomA.w, 0.0); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, bloomA.fbo); this._bindTex(0, bloomB.tex); u.v2('uDir', 0.0, 1.0 / bloomA.h); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, bloomB.fbo); this._bindTex(0, bloomA.tex); u.v2('uDir', 1.8 / bloomA.w, 0.0); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, bloomA.fbo); this._bindTex(0, bloomB.tex); u.v2('uDir', 0.0, 1.8 / bloomA.h); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      stats.drawCalls += 5;
+    }
+    // 2b. Смена сезона: гауссово размытие сцены в полуразрешённый буфер (4 разделимых прохода).
+    const softA = this.targets.softA, softB = this.targets.softB;
+    if (gauss > 0.001 && softA && softB) {
+      p = this.prog.blur; u = p.set; gl.useProgram(p.p); u.tex('uTex', 0);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, softA.fbo); gl.viewport(0, 0, softA.w, softA.h); this._bindTex(0, scene.tex); u.v2('uDir', 1.6 / softA.w, 0.0); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, softB.fbo); this._bindTex(0, softA.tex); u.v2('uDir', 0.0, 1.6 / softB.h); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, softA.fbo); this._bindTex(0, softB.tex); u.v2('uDir', 3.2 / softA.w, 0.0); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, softB.fbo); this._bindTex(0, softA.tex); u.v2('uDir', 0.0, 3.2 / softB.h); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      stats.drawCalls += 4;
+    }
     gl.bindVertexArray(null);
 
     // ---------- 3. Финал ----------
     gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, w, h);
     p = this.prog.final; u = p.set; gl.useProgram(p.p);
-    this._bindTex(0, scene.tex); this._bindTex(1, bloomA.tex); u.tex('uScene', 0); u.tex('uBloom', 1);
+    this._bindTex(0, scene.tex); this._bindTex(1, bloomA.tex); this._bindTex(2, (gauss > 0.001 && softB) ? softB.tex : scene.tex);
+    u.tex('uScene', 0); u.tex('uBloom', 1); u.tex('uSoft', 2); u.f('uGauss', gauss);
     u.v2('uTexel', 1 / w, 1 / h); u.f('uTime', time); u.f('uBloomStr', q.bloom ? 0.85 : 0.0); u.f('uExposure', 0.96);
     u.v2('uBlur', mbx, mby); u.f('uBlurZoom', mbz);
     u.v3('uCamFwd', cam.forward); u.v3('uCamRight', cam.right); u.v3('uCamUp', cam.up);
@@ -953,8 +1021,9 @@
     u.f('uFxaa', q.fxaa ? 1 : 0); u.f('uContrast', 1.11); u.f('uSat', 1.16 - 0.10 * (L.winter || 0)); u.f('uVig', 0.30); u.f('uGrain', 0.012);
     gl.bindVertexArray(this.vao.full.vao); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     gl.bindVertexArray(null);
-    stats.drawCalls += 7;
+    stats.drawCalls += 2;
     stats.shadowOn = shadowOn; stats.hdr = this.hdr; stats.width = w; stats.height = h;
+    stats.gauss = +gauss.toFixed(3); stats.beacon = +beacon.toFixed(2); stats.winterSkip = winter;
     return stats;
   };
 

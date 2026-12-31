@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#f4f2ec">
 <title>walk — пшеничное поле</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23f4f2ec'/%3E%3Ctext x='32' y='45' font-family='Georgia,serif' font-style='italic' font-size='38' text-anchor='middle' fill='%231b1a17'%3Ew%3C/text%3E%3C/svg%3E">
-<link rel="stylesheet" href="css/style.css?v=23">
+<link rel="stylesheet" href="css/style.css?v=25">
 </head>
 <body>
 <canvas id="gl" aria-label="Пшеничное поле"></canvas>
@@ -19,7 +19,7 @@
   <pre id="debug" class="hud-debug hidden"></pre>
 </div>
 
-<!-- Веки персонажа: моргание (клавиша 5 и зимой само собой) -->
+<!-- Смена сезона (лето ↔ зима): две чёрные створки слетаются в центр, пока кадр размывается, и разлетаются после подмены -->
 <div id="blink" aria-hidden="true"><i class="lid top"></i><i class="lid bot"></i></div>
 
 <!-- Меню -->
@@ -74,7 +74,14 @@
           <button type="button" data-quality="high" class="on">Высокое</button>
           <button type="button" data-quality="ultra">Ультра</button>
         </div>
-        <p class="sheet-note">Дальность поля — до 780 м, горизонт — 6,5 км. Пять уровней детализации: объёмные стебли вблизи и всё более простые карточки вдали; чанки вне экрана не рисуются.</p>
+        <div class="time-head"><span>Разрешение рендера</span><output>от полного</output></div>
+        <div class="seg-row four" id="resRow" role="group" aria-label="Разрешение рендера">
+          <button type="button" data-res="50">50%</button>
+          <button type="button" data-res="67">67%</button>
+          <button type="button" data-res="80">80%</button>
+          <button type="button" data-res="100" class="on">100%</button>
+        </div>
+        <p class="sheet-note">Дальность поля — до 780 м, горизонт — 6,5 км; разрешение рендера — доля от полного (меньше — выше FPS). Пять уровней детализации: объёмные стебли вблизи и всё более простые карточки вдали; чанки вне экрана не рисуются.</p>
         <label class="slider-row"><span>Чувствительность мыши</span><input id="sensitivity" type="range" min="40" max="240" step="5" value="100"><output id="sensitivityOut">1.0</output></label>
       </section>
 
@@ -108,8 +115,8 @@
           <span><b>W A S D</b> идти</span><span><b>Shift</b> быстрее</span>
           <span><b>мышь</b> смотреть</span><span><b>Tab</b> настройки</span>
           <span><b>M</b> сменить трек</span><span><b>Esc</b> пауза / закрыть</span>
-          <span><b>1–4</b> погода</span><span><b>R</b> следующая погода</span>
-          <span><b>5</b> зима и моргание</span><span><b>6–7</b> снегопад / метель</span>
+          <span><b>1–4</b> летняя погода</span><span><b>R</b> следующая погода</span>
+          <span><b>5</b> зима (переход)</span><span><b>6–7</b> снегопад / метель</span>
           <span><b>T</b> скорость времени</span><span><b>F</b> скрыть интерфейс</span>
           <span><b>F3</b> статистика рендера</span><span><b>H</b> подсказка</span>
         </div>
@@ -119,14 +126,14 @@
 
 <div id="error" role="alert"></div>
 
-<script src="js/math.js?v=23"></script>
-<script src="js/world.js?v=23"></script>
-<script src="js/shaders.js?v=23"></script>
-<script src="js/silhouettes.js?v=23"></script>
-<script src="js/tower-data.js?v=23"></script>
-<script src="js/renderer.js?v=23"></script>
-<script src="js/audio.js?v=23"></script>
-<script src="js/music-config.js?v=23"></script>
-<script src="js/main.js?v=23"></script>
+<script src="js/math.js?v=25"></script>
+<script src="js/world.js?v=25"></script>
+<script src="js/shaders.js?v=25"></script>
+<script src="js/silhouettes.js?v=25"></script>
+<script src="js/tower-data.js?v=25"></script>
+<script src="js/renderer.js?v=25"></script>
+<script src="js/audio.js?v=25"></script>
+<script src="js/music-config.js?v=25"></script>
+<script src="js/main.js?v=25"></script>
 </body>
 </html>
