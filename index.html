@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#f4f2ec">
 <title>walk — пшеничное поле</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23f4f2ec'/%3E%3Ctext x='32' y='45' font-family='Georgia,serif' font-style='italic' font-size='38' text-anchor='middle' fill='%231b1a17'%3Ew%3C/text%3E%3C/svg%3E">
-<link rel="stylesheet" href="css/style.css?v=19">
+<link rel="stylesheet" href="css/style.css?v=23">
 </head>
 <body>
 <canvas id="gl" aria-label="Пшеничное поле"></canvas>
@@ -14,10 +14,13 @@
 <!-- Минималистичный HUD -->
 <div id="hud" aria-hidden="true">
   <div id="hint" class="hud-hint">
-    <span><b>W A S D</b> идти</span><span><b>Shift</b> быстрее</span><span><b>мышь</b> смотреть</span><span><b>1–4</b> погода</span><span><b>T</b> время</span><span><b>M</b> музыка</span><span><b>F</b> скрыть интерфейс</span><span><b>Tab</b> настройки</span>
+    <span><b>W A S D</b> идти</span><span><b>Shift</b> быстрее</span><span><b>мышь</b> смотреть</span><span><b>1–4</b> погода</span><span><b>5–7</b> зима</span><span><b>T</b> время</span><span><b>M</b> музыка</span><span><b>F</b> скрыть интерфейс</span><span><b>Tab</b> настройки</span>
   </div>
   <pre id="debug" class="hud-debug hidden"></pre>
 </div>
+
+<!-- Веки персонажа: моргание (клавиша 5 и зимой само собой) -->
+<div id="blink" aria-hidden="true"><i class="lid top"></i><i class="lid bot"></i></div>
 
 <!-- Меню -->
 <div id="overlay" class="overlay mode-menu">
@@ -96,7 +99,7 @@
           <strong>Добавить свои треки</strong>
           <span>перетащите mp3 / ogg / wav сюда или нажмите, чтобы выбрать файлы</span>
         </label>
-        <p class="sheet-note">Треки из списка играют по порядку, а следом включается встроенная тема; <b>M</b> переключает их, полоса под названием перематывает файл. Свои файлы (mp3 / ogg / wav) встают первыми в плейлист. Список для автозагрузки: <code>js/music-config.js</code>.</p>
+        <p class="sheet-note">Сначала играет встроенная тема, следом — треки из списка; <b>M</b> переключает их, полоса под названием перематывает файл. Свои файлы (mp3 / ogg / wav) заменяют плейлист. Список для автозагрузки: <code>js/music-config.js</code>.</p>
       </section>
 
       <section class="sheet-section">
@@ -106,6 +109,7 @@
           <span><b>мышь</b> смотреть</span><span><b>Tab</b> настройки</span>
           <span><b>M</b> сменить трек</span><span><b>Esc</b> пауза / закрыть</span>
           <span><b>1–4</b> погода</span><span><b>R</b> следующая погода</span>
+          <span><b>5</b> зима и моргание</span><span><b>6–7</b> снегопад / метель</span>
           <span><b>T</b> скорость времени</span><span><b>F</b> скрыть интерфейс</span>
           <span><b>F3</b> статистика рендера</span><span><b>H</b> подсказка</span>
         </div>
@@ -115,14 +119,14 @@
 
 <div id="error" role="alert"></div>
 
-<script src="js/math.js?v=19"></script>
-<script src="js/world.js?v=19"></script>
-<script src="js/shaders.js?v=19"></script>
-<script src="js/silhouettes.js?v=19"></script>
-<script src="js/tower-data.js?v=19"></script>
-<script src="js/renderer.js?v=19"></script>
-<script src="js/audio.js?v=19"></script>
-<script src="js/music-config.js?v=19"></script>
-<script src="js/main.js?v=19"></script>
+<script src="js/math.js?v=23"></script>
+<script src="js/world.js?v=23"></script>
+<script src="js/shaders.js?v=23"></script>
+<script src="js/silhouettes.js?v=23"></script>
+<script src="js/tower-data.js?v=23"></script>
+<script src="js/renderer.js?v=23"></script>
+<script src="js/audio.js?v=23"></script>
+<script src="js/music-config.js?v=23"></script>
+<script src="js/main.js?v=23"></script>
 </body>
 </html>

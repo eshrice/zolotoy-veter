@@ -41,6 +41,7 @@
     fig: { state: 'hidden', timer: 60, t: 0, x: 0, z: 0, variant: 0, approach: 0, spot: 0 },
     whistleCd: 0, // свист со стороны силуэта — не чаще раза в 2 минуты
     ghostTimer: 120, // кто-то бегом настигает сзади — ровно раз в 2 минуты
+    blinkCount: 0, blinkT: 9, nextBlink: 3.5, // моргание персонажа (веки на экране)
     sensitivity: clamp((saved.sensitivity == null ? 100 : saved.sensitivity) / 100, 0.4, 2.4),
     fps: 60, frameMs: 16, cpuMs: 0, resScale: 1, loadScale: 1, adaptTimer: 3,
     nodes: null, nodeStats: null, renderStats: null, light: null,
@@ -104,6 +105,16 @@
   global.addEventListener('pointerdown', unlockOnce, { passive: true });
   global.addEventListener('keydown', unlockOnce, { passive: true });
 
+  // ---------- Моргание: веки на мгновение закрывают экран (клавиша 5 и иногда сама зима) ----------
+  const blinkEl = $('blink');
+  function blink() {
+    S.blinkCount++; S.blinkT = 0;
+    blinkEl.classList.remove('blink-now');
+    void blinkEl.offsetWidth; // перезапуск CSS-анимации
+    blinkEl.classList.add('blink-now');
+  }
+  blinkEl.addEventListener('animationend', (e) => { if (e.animationName === 'lidTop') blinkEl.classList.remove('blink-now'); });
+
   // ---------- HUD (только подсказка и отладочная статистика) ----------
   const hintEl = $('hint');
 
@@ -113,7 +124,7 @@
     debugEl.textContent = [
       'FPS ' + S.fps.toFixed(0) + ' (потолок ' + FPS_CAP + ')  кадр ' + S.frameMs.toFixed(1) + ' мс  ' + quality().name + '  ' + r.width + '×' + r.height + (r.hdr ? ' HDR' : ' LDR'),
       'GPU ' + renderer.gpu + (renderer.gpuSoft ? '  (ПРОГРАММНЫЙ РЕНДЕР — включите аппаратное ускорение!)' : '  (WebGL2, аппаратный)') + '  JS/кадр ' + ((r.cpuMs || 0).toFixed(2)) + ' мс',
-      'время ' + World.clockString(dayT) + ' (dayT ' + dayT.toFixed(3) + ')  ' + S.weatherTarget.id + '  погода: ветер ' + S.weather.wind.toFixed(2) + ' дождь ' + S.weather.rain.toFixed(2) + ' гроза ' + S.weather.storm.toFixed(2),
+      'время ' + World.clockString(dayT) + ' (dayT ' + dayT.toFixed(3) + ')  ' + S.weatherTarget.id + '  погода: ветер ' + S.weather.wind.toFixed(2) + ' дождь ' + S.weather.rain.toFixed(2) + ' гроза ' + S.weather.storm.toFixed(2) + ' снег ' + S.weather.snow.toFixed(2) + ' тьма ' + S.weather.dark.toFixed(2),
       'чанки ' + n.chunks + ' (LOD0..4: ' + n.byLod.join(' / ') + ')  проверено ' + n.tested + '  дальность ' + n.maxDist + ' м',
       'кустов ' + n.instances + '  треугольников ' + Math.round(r.triangles).toLocaleString('ru-RU') + '  вызовов ' + r.drawCalls + '  теней-кастеров ' + r.shadowCasters,
       'тени ' + (r.shadowOn ? 'вкл' : 'выкл') + '  позиция ' + S.x.toFixed(1) + ', ' + S.z.toFixed(1) + '  высота ' + (S.light ? (S.light.sunY).toFixed(2) : '') + ' (солнце)'
@@ -136,6 +147,17 @@
   function nextWeather() {
     const i = World.WEATHER_ORDER.indexOf(S.weatherId);
     setWeather(World.WEATHER_ORDER[(i + 1) % World.WEATHER_ORDER.length]);
+  }
+  // Зима (клавиши 5–7): снежное поле и башня, зимний дневной свет. 5 — ещё и моргание, 6 — снегопад, 7 — тёмная метель.
+  function enterWinter(id) {
+    if (!World.WEATHER[id] || !World.WEATHER[id].winter) return;
+    const wasWinter = (S.weatherTarget.winter || 0) > 0.5;
+    const dayT = World.dayTFromCycle(S.cycleTime);
+    // 5 всегда показывает зимний день; 6/7 из осени ночью тоже переводят время на день, внутри зимы — не трогают.
+    if (id === 'winter' || (!wasWinter && (dayT < 0.30 || dayT > 0.70))) S.cycleTime = World.cycleFromDayT(0.40);
+    if (S.autoWeather) { S.autoWeather = false; $('autoWeather').checked = false; S.save(); } // автопогода не должна выдёргивать из зимы
+    setWeather(id, true);
+    if (id === 'winter') { blink(); S.nextBlink = 2.6 + Math.random() * 3.2; }
   }
   function setTimeSpeed(v) { S.timeSpeed = v; syncSeg(timeSpeedRow, 'speed', v); S.save(); }
   function setQuality(id) {
@@ -303,6 +325,9 @@
     else if (c === 'Digit2') setWeather('windy');
     else if (c === 'Digit3') setWeather('rain');
     else if (c === 'Digit4') setWeather('storm');
+    else if (c === 'Digit5') enterWinter('winter');
+    else if (c === 'Digit6') enterWinter('snowfall');
+    else if (c === 'Digit7') enterWinter('blizzard');
     else if (c === 'KeyR') nextWeather();
     else if (c === 'KeyT') setTimeSpeed(S.timeSpeed === 1 ? 10 : S.timeSpeed === 10 ? 60 : 1);
     else if (c === 'KeyM') switchMusic(1);
@@ -326,6 +351,7 @@
 
   // ---------- Игровой цикл ----------
   const TRAMPLE_TILE = 64;
+  const FIG_DIVE = 0.2; // силуэт ныряет в пшеницу очень быстро
   const FOV = 68 * Math.PI / 180;
   const stamps = [];
   let lastNow = performance.now(), capLast = lastNow, capAcc = 0;
@@ -358,7 +384,7 @@
     // Не только позади: любое направление вокруг игрока, кроме сектора ±43° прямо перед глазами
     // (чтобы силуэт не появлялся на виду), с равномерным разбросом по остальной дуге.
     const f = S.fig, a = S.camYaw + Math.PI + (Math.random() * 2 - 1) * (Math.PI - 0.75);
-    const dist = distArg || (50 + Math.random() * 27); // далеко в пшенице (50–77 м — на 20% ближе прежних 62–96 м)
+    const dist = distArg || (40 + Math.random() * 21.6); // в пшенице невдалеке (40–61.6 м — ещё на 20% ближе прежних 50–77 м)
     const nf = (global.WHEAT_SILHOUETTES || []).length || 1;
     f.x = S.x - Math.sin(a) * dist; f.z = S.z - Math.cos(a) * dist;
     f.variant = Math.floor(Math.random() * nf);
@@ -378,20 +404,17 @@
       f.timer -= dt;
       if (f.timer <= 0) { f.timer = 60; spawnFigure(); }
     } else if (f.state === 'standing') {
-      // Силуэт уходит вниз, только когда центр экрана наведён на него (конус ~7° от прицела):
-      // замирает на ~0.9 с, чтобы его успели рассмотреть, и затем ныряет в пшеницу. Смотришь мимо —
-      // он спокойно стоит, сколько бы игрок ни смотрел в его сторону и ни подходил.
-      const ex = S.x, ey = World.height(S.x, S.z) + 1.72, ez = S.z;
-      const vx = f.x - ex, vy = (World.height(f.x, f.z) + 1.1) - ey, vz = f.z - ez;
-      const vl = Math.hypot(vx, vy, vz) || 1;
-      const cp = Math.cos(S.camPitch);
-      const aim = (vx * (-Math.sin(S.camYaw) * cp) + vy * Math.sin(S.camPitch) + vz * (-Math.cos(S.camYaw) * cp)) / vl;
-      const looking = aim > 0.9925; // ~7° от центра экрана
+      // Силуэт уходит вниз, как только игрок поворачивается в его сторону (в пределах ~30° по горизонтали
+      // от направления взгляда), выждав ~0.3 с, и ныряет очень быстро — за 0.2 с. Смотришь в другую
+      // сторону — стоит спокойно, сколько бы ни прошло времени.
+      const vx = f.x - S.x, vz = f.z - S.z, hl = Math.hypot(vx, vz) || 1;
+      const aimH = (vx * -Math.sin(S.camYaw) + vz * -Math.cos(S.camYaw)) / hl;
+      const looking = aimH > 0.866; // ~30° влево/вправо от взгляда
       f.spot = Math.max(0, f.spot + (looking ? dt : -dt * 1.2));
-      if (f.spot >= 0.9) { f.state = 'diving'; f.t = 0; }
+      if (f.spot >= 0.3) { f.state = 'diving'; f.t = 0; }
     } else if (f.state === 'diving') {
       f.t += dt;
-      if (f.t >= 0.65) { f.state = 'hidden'; f.t = 0; }
+      if (f.t >= FIG_DIVE) { f.state = 'hidden'; f.t = 0; }
     }
   }
 
@@ -450,6 +473,12 @@
       S.hintTimer += dt;
       if (S.hintTimer > 16) hintEl.classList.add('faded');
     }
+    const winterOn = (S.weather.winter || 0) > 0.55;
+    S.blinkT += dt;
+    if (playing && !S.settingsOpen && winterOn) {
+      S.nextBlink -= dt;
+      if (S.nextBlink <= 0) { blink(); S.nextBlink = 2.6 + Math.random() * 3.4; } // зимой персонаж нет-нет да моргнёт
+    }
 
     // Погода всегда живёт (в том числе в меню и на паузе).
     World.stepWeather(S.weather, S.weatherTarget, dt, 0.42);
@@ -466,7 +495,7 @@
 
     // Игрок.
     stamps.length = 0;
-    let speedK = 0, bob = 0;
+    let speedK = 0, bob = 0, footX = 0, footZ = -1;
     if (playing && !S.settingsOpen) {
       const fwd = (keys.KeyW || keys.ArrowUp ? 1 : 0) - (keys.KeyS || keys.ArrowDown ? 1 : 0);
       const strafe = (keys.KeyD || keys.ArrowRight ? 1 : 0) - (keys.KeyA || keys.ArrowLeft ? 1 : 0);
@@ -492,21 +521,25 @@
         if (td < 4.5 && td > 1e-4) { S.x = tw.x + tx / td * 4.5; S.z = tw.z + tz / td * 4.5; }
       }
       const moved = Math.hypot(dx, dz);
-      speedK = clamp(Math.hypot(S.vx, S.vz) / 2.15, 0, 1.9);
+      const vlen = Math.hypot(S.vx, S.vz);
+      if (vlen > 0.05) { footX = S.vx / vlen; footZ = S.vz / vlen; } // носок следа — по направлению движения
+      speedK = clamp(vlen / 2.15, 0, 1.9);
       const stride = sprint ? 2.25 : 1.72;
       if (moved > 1e-5) {
         S.stepAccum += moved;
         if (S.stepAccum >= stride) {
           S.stepAccum -= stride;
           S.stepSide = -S.stepSide;
-          audio.footstep({ speed: clamp(speedK * 0.6, 0.25, 1), wet: S.light ? S.light.wetness : 0, side: S.stepSide });
+          audio.footstep({ speed: clamp(speedK * 0.6, 0.25, 1), wet: S.light ? S.light.wetness : 0, side: S.stepSide, snow: winterOn ? 1 : 0 });
           const rx = cy, rz = -sy;
-          stamps.push([S.x + rx * S.stepSide * 0.17, S.z + rz * S.stepSide * 0.17, 0.33, 0.95]);
+          // На снегу — прямоугольный отпечаток подошвы (носок по ходу движения), в пшенице — круглый притопт.
+          stamps.push([S.x + rx * S.stepSide * 0.17, S.z + rz * S.stepSide * 0.17, winterOn ? 0.22 : 0.33, winterOn ? 1.0 : 0.95]);
         }
         bob = Math.sin((S.stepAccum / stride) * Math.PI) * 0.028 * clamp(speedK, 0, 1.4);
       }
       // Постоянное приминание вокруг идущего: широкий плотный след без разрывов между шагами.
-      stamps.push([S.x, S.z, 0.56, 0.86 + 0.1 * clamp(speedK, 0, 1.2)]);
+      // На снегу его нет — там остаются только раздельные отпечатки шагов.
+      if (!winterOn) stamps.push([S.x, S.z, 0.56, 0.86 + 0.1 * clamp(speedK, 0, 1.2)]);
     }
     updateFigure(dt, playing && !S.settingsOpen);
     updateGhostWalk(dt, playing && !S.settingsOpen);
@@ -525,10 +558,10 @@
 
     // Ливень дышит: интенсивность слегка гуляет волнами, как настоящие шквалы.
     const rainNow = clamp(S.weather.rain * (0.86 + 0.16 * Math.sin(S.time * 0.7) + 0.1 * Math.sin(S.time * 2.3 + 1.1)), 0, 1);
-    renderer.updateTrample(dt, TRAMPLE_TILE, stamps, stamps.length);
+    renderer.updateTrample(dt, TRAMPLE_TILE, stamps, stamps.length, S.weather.winter, footX, footZ, winterOn ? 1 : 0);
     let figRender = null;
     if (S.fig.state !== 'hidden') {
-      const dive = S.fig.state === 'diving' ? clamp(S.fig.t / 0.65, 0, 1) : 0;
+      const dive = S.fig.state === 'diving' ? clamp(S.fig.t / FIG_DIVE, 0, 1) : 0;
       figRender = {
         pos: [S.fig.x, World.height(S.fig.x, S.fig.z) - 0.03, S.fig.z],
         dive: dive * dive * (3 - 2 * dive),
@@ -538,7 +571,7 @@
     }
     S.renderStats = renderer.render({
       quality: q, cam, eye, light: L, weather: S.weather, time: S.time, dt,
-      nodes: S.nodes, rain: rainNow, trampleTile: TRAMPLE_TILE, figure: figRender
+      nodes: S.nodes, rain: rainNow, snow: S.weather.snow, trampleTile: TRAMPLE_TILE, figure: figRender
     });
     // Время JS-части кадра (сборка LOD-чанков, физика, подача команд WebGL). Всё остальное — GPU.
     S.cpuMs += (performance.now() - cpuT0 - S.cpuMs) * 0.08;
@@ -548,7 +581,12 @@
     audioTimer -= dt;
     if (audioTimer <= 0) {
       audioTimer = 0.2;
-      audio.setWeather({ wind: S.weather.wind, rain: rainNow, storm: S.weather.storm, gust: S.weather.gust, night: L.nightK });
+      // Снегопад и метель добавляют тихий/свистящий шумовой слой (через «дождевую» шину), сверчки зимой молчат.
+      const snowNoise = S.weather.snow * 0.20 + S.weather.dark * 0.25;
+      audio.setWeather({
+        wind: S.weather.wind, rain: Math.max(rainNow, snowNoise), storm: S.weather.storm * (1 - (L.winter || 0)),
+        gust: S.weather.gust, night: L.nightK * (1 - (L.winter || 0)), snow: S.weather.snow
+      });
     }
 
     // Синхронизация панели настроек и отладки.
@@ -573,6 +611,8 @@
     start() { enterPlay(false); },
     setTime(dayT) { S.cycleTime = World.cycleFromDayT(dayT); },
     setWeather(id) { setWeather(id, true); },
+    setWinter(id) { if (!id || id === 'off') setWeather('clear', true); else enterWinter(id); },
+    blink() { blink(); },
     teleport(x, z) { S.x = x; S.z = z; S.vx = S.vz = 0; },
     setYaw(yaw, pitch) { S.yaw = yaw; S.camYaw = yaw; if (pitch != null) { S.pitch = pitch; S.camPitch = pitch; } },
     setPaused(p) { if (p) openSettings(); else closeSettings(); },
@@ -592,7 +632,8 @@
         nodes: S.nodeStats, render: S.renderStats, trails: renderer.trails ? renderer.trails.list : [], fps: S.fps, fpsCap: FPS_CAP, frameMs: S.frameMs, gpu: renderer.gpu, gpuSoft: renderer.gpuSoft,
         player: { x: S.x, y: L ? World.height(S.x, S.z) + 1.72 : null, z: S.z, yaw: S.camYaw, pitch: S.camPitch, targetYaw: S.yaw, targetPitch: S.pitch }, resScale: S.resScale, loadScale: S.loadScale,
         figure: { state: S.fig.state, timer: S.fig.timer, x: S.fig.x, z: S.fig.z, variant: S.fig.variant, approach: S.fig.approach, spot: S.fig.spot },
-        audio: { started: audio.started, mode: audio.mode, external: audio.externalOn, tracks: audio.externalTracks.length, playlist: audio._slotCount(), slot: audio.externalIdx, includeGen: audio.includeGen, track: audio.audioEl ? String(audio.audioEl.currentSrc || audio.audioEl.src || '').split('/').pop() : '', playing: !!(audio.audioEl && !audio.audioEl.paused), t: audio.audioEl ? +(audio.audioEl.currentTime || 0).toFixed(1) : 0, dur: audio.audioEl && isFinite(audio.audioEl.duration) ? +audio.audioEl.duration.toFixed(1) : 0, whistle: !!(audio.whistleEl && !audio.whistleEl.paused), whistleCd: S.whistleCd, ghostTimer: S.ghostTimer }
+        winter: { on: +(S.weather.winter || 0).toFixed(2), snow: +(S.weather.snow || 0).toFixed(2), dark: +(S.weather.dark || 0).toFixed(2), blinkCount: S.blinkCount, blinkT: +S.blinkT.toFixed(2), blinking: blinkEl.classList.contains('blink-now') },
+        audio: { started: audio.started, mode: audio.mode, external: audio.externalOn, tracks: audio.externalTracks.length, playlist: audio._slotCount(), slot: audio.externalIdx, includeGen: audio.includeGen, track: audio.audioEl ? String(audio.audioEl.currentSrc || audio.audioEl.src || '').split('/').pop() : '', playing: !!(audio.audioEl && !audio.audioEl.paused), t: audio.audioEl ? +(audio.audioEl.currentTime || 0).toFixed(1) : 0, dur: audio.audioEl && isFinite(audio.audioEl.duration) ? +audio.audioEl.duration.toFixed(1) : 0, whistle: !!(audio.whistleEl && !audio.whistleEl.paused), whistleCd: S.whistleCd, ghostTimer: S.ghostTimer, stepsSnow: audio.stepSnow, stepsWheat: audio.stepWheat, snowSamples: audio.snowBufs.length }
       };
     }
   };

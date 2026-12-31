@@ -33,11 +33,13 @@
     this.nodes = {};
     this.noiseBuf = null;
     this.genTimer = null; this.genNext = 0; this.chordIdx = 0; this.mood = 0;
-    // Плейлист: файлы (externalTracks) + при includeGen в конец добавлена встроенная генеративная тема.
+    // Плейлист: при includeGen встроенная генеративная тема первой (слот 0), следом файлы (externalTracks).
     this.externalTracks = []; this.externalIdx = 0; this.externalOn = false;
     this.includeGen = false; this.externalStarted = false;
     this.audioEl = null; this.mediaSrc = null;
     this.onTrack = null;
+    this.stepSnow = 0; this.stepWheat = 0; // счётчики шагов (для проверки звука в отладке)
+    this.snowBufs = []; this.snowLast = -1; this.snowAsked = false; // записи шагов по снегу
   }
 
   AudioEngine.prototype.start = function () {
@@ -61,6 +63,7 @@
       for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
     }
     this._makeCrunchBufs();
+    this._loadSnowSteps();
     this._initWhistle();
 
     this._initAmbience();
@@ -221,11 +224,52 @@
     src.stop(t + (o.dur || 0.28) + 0.05);
   };
 
+  // Записи шагов по снегу (assets/snow/step-01..12.wav): 12 живых шагов из референса, по одному на шаг.
+  AudioEngine.prototype._loadSnowSteps = function () {
+    if (this.snowAsked || !global.fetch) return;
+    this.snowAsked = true;
+    const ctx = this.ctx, total = 12;
+    for (let i = 1; i <= total; i++) {
+      const name = 'assets/snow/step-' + String(i).padStart(2, '0') + '.wav';
+      global.fetch(name).then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(new Error('http ' + r.status))))
+        .then((ab) => new Promise((res, rej) => ctx.decodeAudioData(ab, res, rej)))
+        .then((buf) => { this.snowBufs.push(buf); })
+        .catch(() => {}); // не загрузилось — останется синтез-заглушка
+    }
+  };
+
+  // Шаг по снегу: записи референса (случайный из 12, чуть разная высота и громкость);
+  // пока они не загрузились — синтез: удар подошвы, хруст и короткий высокий скрип.
+  AudioEngine.prototype._snowStep = function (vol, pan, speed) {
+    const ctx = this.ctx, bufs = this.snowBufs;
+    if (bufs.length) {
+      let k = Math.floor(Math.random() * bufs.length);
+      if (k === this.snowLast) k = (k + 1) % bufs.length;
+      this.snowLast = k;
+      const src = ctx.createBufferSource(); src.buffer = bufs[k];
+      src.playbackRate.value = (0.94 + Math.random() * 0.12) * (0.93 + speed * 0.12);
+      const g = ctx.createGain(); g.gain.value = 0.36 * vol * (0.86 + Math.random() * 0.20); // потише: хруст снега под ногами, а не над ухом
+      src.connect(g);
+      if (ctx.createStereoPanner) { const p = ctx.createStereoPanner(); p.pan.value = pan; g.connect(p); p.connect(this.sfxBus); }
+      else g.connect(this.sfxBus);
+      src.start();
+      return;
+    }
+    this._burst({ type: 'lowpass', freq: 90 + speed * 35, q: 0.6, gain: 0.13 * vol, dur: 0.09, attack: 0.004, pan: pan * 0.5 });
+    this._crunch({ freq: rnd(900, 1450), q: 0.6, gain: 0.36 * vol, dur: rnd(0.14, 0.20), rate: rnd(1.05, 1.25), pan });
+    this._crunch({ freq: rnd(1500, 2300), q: 0.9, gain: 0.25 * vol, dur: rnd(0.10, 0.16), rate: rnd(1.1, 1.35), delay: rnd(0.02, 0.05), pan: -pan });
+    this._burst({ type: 'bandpass', freq: rnd(2500, 3300), freqEnd: rnd(1700, 2300), q: 2.4, gain: 0.17 * vol, dur: rnd(0.09, 0.15), attack: 0.012, delay: rnd(0.01, 0.04), pan: pan * 0.8 });
+    this._burst({ type: 'highpass', freq: 2800, q: 0.5, gain: 0.055 * vol, dur: 0.13, attack: 0.012, delay: 0.05, pan: -pan * 0.5 });
+  };
+
   AudioEngine.prototype.footstep = function (opts) {
+    const o = opts || {}, snow = clamp(o.snow || 0, 0, 1);
+    if (snow > 0.5) this.stepSnow++; else this.stepWheat++;
     if (!this.ctx || this.ctx.state !== 'running') return;
-    const o = opts || {}, speed = clamp(o.speed == null ? 0.5 : o.speed, 0, 1), wet = clamp(o.wet || 0, 0, 1);
+    const speed = clamp(o.speed == null ? 0.5 : o.speed, 0, 1), wet = clamp(o.wet || 0, 0, 1);
     const vol = (o.vol == null ? 1 : o.vol) * (0.82 + speed * 0.25), side = o.side || 0;
     const pan = side * 0.16;
+    if (snow > 0.5) { this._snowStep(vol, pan, speed); return; }
     // Мягкий низкий удар подошвы — в референсе он тихий, главное — хруст.
     this._burst({ type: 'lowpass', freq: 110 + speed * 30, q: 0.6, gain: 0.14 * vol, dur: 0.11, attack: 0.005, pan: pan * 0.5 });
     // Основной сухой хруст: середина ~500–1000 Гц.
@@ -284,7 +328,7 @@
       const ctx = this.ctx, a = new Audio('assets/whistle.mp3'); a.preload = 'auto';
       const src = ctx.createMediaElementSource(a);
       const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 4200; lp.Q.value = 0.4;
-      const g = ctx.createGain(); g.gain.value = 0.24;
+      const g = ctx.createGain(); g.gain.value = 0.09;
       src.connect(lp); lp.connect(g);
       if (ctx.createStereoPanner) { const p = ctx.createStereoPanner(); g.connect(p); p.connect(this.sfxBus); this.whistlePan = p; }
       else g.connect(this.sfxBus);
@@ -297,8 +341,8 @@
     if (!a || !this.ctx) return;
     // Панорама: резко в сторону силуэта, но не в самый край (иначе в наушниках «дёргает»).
     if (this.whistlePan) this.whistlePan.pan.value = clamp((pan || 0) * 0.85, -0.9, 0.9);
-    // Тихий, словно из глубины поля; в дождь и грозу тонет в шуме.
-    this.whistleGain.gain.value = 0.24 * (1 - clamp((this.wx.rain || 0) * 0.5, 0, 0.45));
+    // Тихий, словно из глубины поля; в дождь, снег и грозу тонет в шуме.
+    this.whistleGain.gain.value = 0.09 * (1 - clamp((this.wx.rain || 0) * 0.5 + (this.wx.snow || 0) * 0.3, 0, 0.55));
     try { a.currentTime = 0; const p = a.play(); if (p && p.catch) p.catch(() => {}); } catch (e) { /* noop */ }
   };
 
@@ -414,9 +458,13 @@
     this._burst({ type: 'bandpass', freq: Math.min(5200, 1400 + f * 2.2), q: 1.2, gain: vel * 0.16, dur: 0.045, attack: 0.002, when: t, pan, dest: N.reverbSend });
   };
 
-  // ---------- Плейлист: файлы + (опционально) встроенная тема следующим треком ----------
+  // ---------- Плейлист: встроенная тема первой, следом файлы из music-config.js ----------
+  // По умолчанию звучит своя сгенерированная тема (слот 0), файлы — следующие слоты (M / стрелки в настройках).
+  AudioEngine.prototype._genFirst = function () {
+    return !!(this.includeGen && this.externalTracks.length);
+  };
   AudioEngine.prototype._slotCount = function () {
-    return this.externalTracks.length + (this.includeGen && this.externalTracks.length ? 1 : 0);
+    return this.externalTracks.length + (this._genFirst() ? 1 : 0);
   };
 
   // Свои файлы пользователя заменяют весь плейлист (встроенная тема в него не подмешивается).
@@ -447,9 +495,10 @@
     const n = this._slotCount();
     this.externalIdx = ((index % n) + n) % n;
     this.externalStarted = true;
-    if (this.externalIdx >= this.externalTracks.length) { this.stopExternal(); return; } // слот встроенной темы
+    const off = this._genFirst() ? 1 : 0;
+    if (this.externalIdx < off) { this.stopExternal(); return; } // слот 0 — встроенная тема
     this._ensureAudioEl();
-    const tr = this.externalTracks[this.externalIdx];
+    const tr = this.externalTracks[this.externalIdx - off];
     this.externalOn = true;
     const t = this.ctx.currentTime;
     this.nodes.genOut.gain.cancelScheduledValues(t); this.nodes.genOut.gain.setTargetAtTime(0.0001, t, 0.25);

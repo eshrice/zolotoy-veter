@@ -23,6 +23,14 @@ float terrainHeight(vec2 p){
     + 0.75 * sin(p.x * 0.052 + p.y * 0.043 + 0.7) * cos(p.y * 0.047 - p.x * 0.031)
     + 0.16 * sin(p.x * 0.21 + 1.1) * cos(p.y * 0.19 + 0.5);
 }
+// Сугробы: ветровые надувы и гряды (до ~1 м). Считаются только на GPU; игрок идёт по базовому рельефу, утопая в снегу.
+float snowDrift(vec2 p){
+  float a = fbm3(p * 0.040 + vec2(1.7, 4.2));
+  float b = fbm3(p * 0.115 + vec2(8.1, 2.3));
+  float ridge = sin(p.x * 0.17 + p.y * 0.06 + a * 5.2) * cos(p.y * 0.145 - p.x * 0.045 + b * 4.1);
+  float d = smoothstep(0.32, 0.80, a) * (0.45 + 0.55 * b) * 0.82 + 0.13 * ridge * (0.35 + 0.65 * b) + 0.10 * b;
+  return max(d, 0.0);
+}
 float fogAmount(float dist, float density){ return 1.0 - exp(-pow(dist * density, 1.3)); }
 `;
 
@@ -271,33 +279,41 @@ layout(location = 0) in vec2 aGrid;
 uniform mat4 uVP;
 uniform vec3 uCam;
 uniform float uExtent;
+uniform float uWinter;
 out vec3 vWorld;
 out vec3 vNormal;
 out float vDist;
+out float vDrift;
+float groundY(vec2 p){ return terrainHeight(p) + uWinter * snowDrift(p); }
 void main(){
   vec2 a = abs(aGrid);
   vec2 off = sign(aGrid) * pow(a, vec2(2.2)) * uExtent;
   vec2 wp = uCam.xz + off;
-  float y = terrainHeight(wp);
+  float y = groundY(wp);
   float e = 0.4 + length(off) * 0.02;
-  float hx = terrainHeight(wp + vec2(e, 0.0)) - terrainHeight(wp - vec2(e, 0.0));
-  float hz = terrainHeight(wp + vec2(0.0, e)) - terrainHeight(wp - vec2(0.0, e));
+  float hx = groundY(wp + vec2(e, 0.0)) - groundY(wp - vec2(e, 0.0));
+  float hz = groundY(wp + vec2(0.0, e)) - groundY(wp - vec2(0.0, e));
   vNormal = normalize(vec3(-hx, 2.0 * e, -hz));
   vWorld = vec3(wp.x, y, wp.y);
   vDist = length(off);
+  vDrift = uWinter * snowDrift(wp);
   gl_Position = uVP * vec4(vWorld, 1.0);
 }
 `;
 
   const TERRAIN_FS = `${COMMON}
 ${SHADOW}
+${TRAILS}
 in vec3 vWorld;
 in vec3 vNormal;
 in float vDist;
+in float vDrift;
 out vec4 fragColor;
 uniform vec3 uCam, uLightDir, uLightCol, uAmbTop, uAmbBot, uFogColor;
-uniform float uFogDensity, uTime, uWetness, uFlash, uShadowStrength;
+uniform float uFogDensity, uTime, uWetness, uFlash, uShadowStrength, uWinter;
 uniform vec4 uWind;
+uniform sampler2D uTrample;
+uniform float uTrampleSize;
 ${CLOUDSHADOW}
 void main(){
   vec2 p = vWorld.xz;
@@ -326,18 +342,38 @@ void main(){
   vec3 albedo = mix(soil, canopy, farBlend);
   albedo *= mix(1.0, 0.58, uWetness);
 
+  // Зимний покров: снег на земле и на дальнем «полотне» поля; утоптанные следы темнее и синее.
+  if (uWinter > 0.001) {
+    vec4 trT = texture(uTrample, p / uTrampleSize);
+    vec4 tfT = trailField(p);
+    float pressT = max(trT.r, tfT.x * 0.8);
+    float n5 = fbm3(p * 0.11 + vec2(4.7, 1.3));
+    float n6 = vnoise(p * 1.9 + n2 * 1.5);
+    // Гребни сугробов светлее, ложбины между ними — синее и темнее.
+    float crest = smoothstep(0.04, 0.80, vDrift);
+    vec3 snowCol = mix(vec3(0.61, 0.68, 0.82), vec3(0.92, 0.95, 1.0), crest * 0.72 + 0.28 * (0.55 * n5 + 0.45 * n6));
+    snowCol *= 0.93 + 0.07 * sin(dot(p, uWind.xy) * 0.9 + n1 * 9.0); // ветровые заструги
+    float stepM = smoothstep(0.18, 0.80, pressT);
+    float breakup = 0.72 + 0.28 * vnoise(p * 9.0 + vec2(2.0));
+    snowCol = mix(snowCol, vec3(0.38, 0.45, 0.60), stepM * 0.78 * breakup);
+    albedo = mix(albedo, snowCol, uWinter);
+  }
+
   float ndl = max(dot(N, L), 0.0);
   float sh = mix(1.0, shadowTap(vWorld, N, L), uShadowStrength);
   float csh = cloudShadowAt(p);
   vec3 direct = uLightCol * ndl * sh * csh;
   vec3 amb = mix(uAmbBot, uAmbTop, 0.5 + 0.5 * N.y);
   vec3 col = albedo * (direct * 1.05 + amb * 0.95);
-  col *= mix(1.0, 0.82 + 0.36 * canopyLight, farBlend * 0.65);
+  col *= mix(1.0, 0.82 + 0.36 * canopyLight, farBlend * 0.65 * (1.0 - uWinter));
+  col *= mix(0.84, 1.0, smoothstep(0.0, 0.8, vDrift)); // затенение ложбин между сугробами
 
   vec3 V = normalize(uCam - vWorld);
   vec3 H = normalize(L + V);
   float spec = pow(max(dot(N, H), 0.0), 48.0);
   col += uLightCol * spec * uWetness * (0.25 + 0.9 * farBlend) * sh * csh;
+  // Искры снега на солнце.
+  col += uLightCol * pow(max(dot(N, H), 0.0), 22.0) * uWinter * 0.22 * sh * csh;
 
   float puddle = smoothstep(0.34, 0.17, n2) * uWetness * (1.0 - farBlend);
   vec3 skyRef = mix(uAmbTop * 1.6, uFogColor, 0.35);
@@ -369,6 +405,7 @@ uniform int uM;
 uniform float uSeed;
 uniform sampler2D uTrample;
 uniform float uTrampleSize;
+uniform float uWinter;
 out vec3 vWorld;
 out vec3 vNormal;
 out float vPart;
@@ -376,6 +413,8 @@ out float vT;
 out vec3 vTint;
 out float vStemHue;
 void main(){
+  // Зимой пшеницы нет — вместо неё сугробы (см. snowDrift в TERRAIN_VS).
+  if (uWinter > 0.5) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
   int id = gl_InstanceID;
   int m = uM;
   ivec2 cell = ivec2(id % m, id / m);
@@ -406,14 +445,15 @@ void main(){
   lean += td * press * 1.25 * (0.55 + 0.45 * flat_);
   lean += vec2(-td.y, td.x) * press * 0.14 * sin(aStem * 2.1 + r1 * 6.0);
 
-  float hMul = 1.0 - flat_ * 0.62 - press * 0.12;
+  float snowSag = uWinter * (0.10 + 0.14 * smoothstep(0.4, 1.1, aT)); // снег пригибает верхушки
+  float hMul = (1.0 - flat_ * 0.62 - press * 0.12) * (1.0 - 0.07 * uWinter);
   float tt = aT * (1.0 - flat_ * 0.45);
   float tt2 = tt * tt;
   float bendK = min(dot(lean, lean), 1.3);
   float yLocal = aPoint.y * hScale * hMul;
   vec3 pos = vec3(wxz.x + lxz.x, baseY + yLocal, wxz.y + lxz.y);
   pos.xz += lean * tt2 * hScale * 1.45;
-  pos.y -= yLocal * 0.26 * bendK * tt2;
+  pos.y -= yLocal * (0.26 * bendK * tt2 + snowSag * 0.45);
   // Трепет зависит только от aT и фазы стебля: в точках стыка (стебель-лист, стебель-колос, колос-ость)
   // aT совпадает, поэтому детали не расходятся и не «плавают» отдельно. Сильнее всего — на кончиках колоса.
   float flutAmp = (0.020 + 0.060 * uWind.z) * aT * (0.35 + 0.65 * smoothstep(0.55, 1.15, aT));
@@ -442,7 +482,7 @@ in vec3 vTint;
 in float vStemHue;
 out vec4 fragColor;
 uniform vec3 uCam, uLightDir, uLightCol, uAmbTop, uAmbBot, uFogColor;
-uniform float uFogDensity, uTime, uWetness, uFlash;
+uniform float uFogDensity, uTime, uWetness, uFlash, uWinter;
 uniform vec4 uWind;
 uniform vec4 uGlow; // xyz — огонь в бойнице башни, w — сила (ночью ~1)
 ${CLOUDSHADOW}
@@ -477,9 +517,21 @@ void main(){
   albedo *= mix(vec3(1.0), vec3(1.05, 0.98, 0.88), vStemHue * 0.8);
   albedo *= 0.92 + 0.16 * vnoise(vWorld.xz * 3.0);
 
+  // Зима: колосья и листья под шапками снега (сильнее к верхушкам, с рваными проплешинами).
+  if (uWinter > 0.001) {
+    float partK = vPart < 0.5 ? 0.42 : (vPart < 1.5 ? 0.78 : 0.94);
+    float hK = clamp(smoothstep(0.18, 0.92, vT) * 0.72 + 0.28, 0.0, 1.0);
+    float nS = vnoise(vWorld.xz * 1.3 + vec2(vWorld.y * 1.7)) * 0.5 + vnoise(vWorld.xz * 5.1 + vec2(3.0)) * 0.5;
+    float snw = clamp(uWinter * partK * hK * (0.62 + 0.62 * nS), 0.0, 1.0);
+    vec3 snowAlb = mix(vec3(0.60, 0.68, 0.82), vec3(0.94, 0.97, 1.02), smoothstep(0.2, 0.9, vT + 0.3 * nS));
+    albedo = mix(albedo, snowAlb, snw);
+  }
+
   vec3 direct = uLightCol * (ndl * 0.74 + back * 0.36) * sh * csh;
   // Рассеянный свет для пшеницы чуть теплее небесного: иначе тень и низ кустов уходят в холодный серый.
-  vec3 ambient = mix(uAmbBot, uAmbTop, 0.45 + 0.55 * N.y) * ao * vec3(1.14, 1.0, 0.62);
+  // Зимой отскок от поля холодный, снежный — иначе снег желтел бы.
+  vec3 ambTint = mix(vec3(1.14, 1.0, 0.62), vec3(1.0, 1.02, 1.08), uWinter);
+  vec3 ambient = mix(uAmbBot, uAmbTop, 0.45 + 0.55 * N.y) * ao * ambTint;
   vec3 col = albedo * (direct + ambient * 0.78);
   vec3 H = normalize(L + V);
   float spec = pow(max(dot(N, H), 0.0), 36.0) * ((vPart > 1.5 && vPart < 2.5) ? 0.55 : 0.08) * sh * (1.0 - uWetness * 0.3);
@@ -523,11 +575,14 @@ uniform int uLod;
 uniform float uSeed;
 uniform sampler2D uTrample;
 uniform float uTrampleSize;
+uniform float uWinter;
 out vec3 vWorld;
 out vec3 vNormal;
 out vec2 vUV;
 out vec3 vTint;
 void main(){
+  // Зимой пшеницы нет — вместо неё сугробы (см. snowDrift в TERRAIN_VS).
+  if (uWinter > 0.5) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
   int id = gl_InstanceID;
   int m = uM;
   ivec2 cell = ivec2(id % m, id / m);
@@ -569,8 +624,9 @@ void main(){
   float tt2 = tt * tt;
   float bendK = min(dot(lean, lean), 1.3);
   vec2 xz = wxz + offXZ + lean * tt2 * hScale * 1.45;
-  float yLocal = aPos.y * hScale * (1.0 - flat_ * 0.62 - press * 0.1);
-  float y = baseY + yLocal - yLocal * 0.26 * bendK * tt2;
+  float snowSag = uWinter * (0.10 + 0.14 * smoothstep(0.4, 1.1, aPos.y));
+  float yLocal = aPos.y * hScale * (1.0 - flat_ * 0.62 - press * 0.1) * (1.0 - 0.07 * uWinter);
+  float y = baseY + yLocal - yLocal * (0.26 * bendK * tt2 + snowSag * 0.45);
   vWorld = vec3(xz.x, y, xz.y);
   vNormal = normalize(vec3(-lean.x * 0.6 * aPos.y, 1.0, -lean.y * 0.6 * aPos.y));
   vUV = aUV;
@@ -588,7 +644,7 @@ in vec3 vTint;
 out vec4 fragColor;
 uniform sampler2D uCardTex;
 uniform vec3 uCam, uLightDir, uLightCol, uAmbTop, uAmbBot, uFogColor;
-uniform float uFogDensity, uTime, uFlash, uAlphaCut, uCardBright;
+uniform float uFogDensity, uTime, uFlash, uAlphaCut, uCardBright, uWinter;
 uniform vec4 uWind;
 uniform vec4 uGlow;
 ${CLOUDSHADOW}
@@ -604,9 +660,15 @@ void main(){
   float csh = cloudShadowAt(vWorld.xz);
   vec3 albedo = t.rgb / max(t.a, 1e-4);
   albedo *= uCardBright * (0.86 + 0.24 * vTint.x) * mix(vec3(1.0), vec3(1.06, 0.97, 0.85), vTint.y);
+  // Зима: снег на верхушках и колосьях дальних карточек.
+  if (uWinter > 0.001) {
+    float snw = clamp(uWinter * smoothstep(0.28, 0.95, vUV.y) * (0.62 + 0.42 * vnoise(vWorld.xz * 1.7 + vTint.xy * 5.0)) * 0.95, 0.0, 1.0);
+    vec3 snowAlb = mix(vec3(0.84, 0.90, 0.99), vec3(0.95, 0.97, 1.02), vTint.x) * (0.86 + 0.14 * vUV.y);
+    albedo = mix(albedo, snowAlb, snw);
+  }
   vec3 direct = uLightCol * (ndl * 0.42 + 0.20 + back * 0.42) * mix(0.45, 1.0, sh) * csh;
-  // Тёплый рассеянный свет: дальние карточки не должны сереть/синеть в дымке.
-  vec3 ambient = mix(uAmbBot, uAmbTop, 0.75) * 0.78 * vec3(1.20, 1.0, 0.56);
+  // Тёплый рассеянный свет: дальние карточки не должны сереть/синеть в дымке (зимой — холодный снежный).
+  vec3 ambient = mix(uAmbBot, uAmbTop, 0.75) * 0.78 * mix(vec3(1.20, 1.0, 0.56), vec3(1.0, 1.02, 1.08), uWinter);
   vec3 col = albedo * (direct + ambient);
   vec3 H = normalize(L + V);
   col += uLightCol * pow(max(dot(N, H), 0.0), 24.0) * 0.16 * sh * albedo;
@@ -652,12 +714,15 @@ uniform float uDecay;
 uniform float uTileSize;
 uniform int uStampCount;
 uniform vec4 uStamps[8];
+uniform vec2 uFootDir; // куда смотрит носок: направление движения игрока
+uniform float uRect;   // 0 — круглый притопт пшеницы, 1 — прямоугольный след подошвы на снегу
 void main(){
   vec4 s = texture(uPrev, vUV);
   float press = s.r * uDecay;
   float flat_ = s.g * uDecay;
   vec2 dir = (s.ba * 2.0 - 1.0) * uDecay;
   vec2 world = vUV * uTileSize;
+  vec2 ax = normalize(uFootDir + vec2(1e-5, 0.0));
   for (int i = 0; i < 8; i++) {
     if (i >= uStampCount) break;
     vec4 st = uStamps[i];
@@ -665,10 +730,17 @@ void main(){
     d -= floor(d / uTileSize + 0.5) * uTileSize;
     float r = st.z;
     float dist = length(d);
-    float w = 1.0 - smoothstep(r * 0.22, r, dist);
+    // Круглый штамп (пшеница).
+    float wC = 1.0 - smoothstep(r * 0.22, r, dist);
+    // Прямоугольный след подошвы: вдоль носка длиннее, поперёк уже, углы чуть скруглены.
+    vec2 d2 = vec2(dot(d, ax), dot(d, vec2(-ax.y, ax.x)));
+    vec2 q = abs(d2) - vec2(r * 1.60, r * 0.50);
+    float box = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0);
+    float wR = 1.0 - smoothstep(-r * 0.09, r * 0.09, box);
+    float w = mix(wC, wR, uRect);
     float strength = st.w;
     press = max(press, w * strength);
-    float fw = 1.0 - smoothstep(0.0, r * 0.72, dist);
+    float fw = mix(1.0 - smoothstep(0.0, r * 0.72, dist), 1.0 - smoothstep(-r * 0.25, r * 0.45, box), uRect);
     flat_ = max(flat_, fw * strength);
     vec2 dn = d / max(dist, 1e-3);
     dir += dn * w * strength * 0.95;
@@ -799,6 +871,65 @@ void main(){
 }
 `;
 
+  // ============================== СНЕГ ==============================
+  // Снежинки: каждая живёт свой цикл, падает и сносится ветром; в метель ветер почти горизонтальный,
+  // а хлопья вытягиваются вдоль полёта. Вокруг камеры — заворачивающийся «ящик» 28×28×19 м.
+  const SNOW_VS = `${COMMON}
+layout(location = 0) in vec2 aCorner;
+uniform mat4 uVP;
+uniform vec3 uCam;
+uniform float uTime;
+uniform vec4 uWind;
+uniform float uSnow;
+out vec2 vUV;
+out float vFade;
+void main(){
+  float fi = float(gl_InstanceID) + 1.0;
+  float spd = 1.5 + 1.7 * hash11(fi * 3.11 + 1.7);
+  float rangeY = 14.0 + 4.0 * hash11(fi * 5.73 + 2.9);
+  float phase = hash11(fi * 7.31 + 0.3) * 47.0;
+  float tt = uTime * spd + phase;
+  float cycle = floor(tt / rangeY);
+  float fall = fract(tt / rangeY);
+  float hc = hash11(fi * 13.7 + cycle * 7.13 + 0.9);
+  float on = step(hash11(fi * 9.1 + cycle * 3.7 + 0.2), clamp(uSnow * 1.2, 0.0, 1.0));
+  vec2 rnd = hash22(vec2(fi * 1.31 + cycle * 17.3, cycle * 5.7 + fi * 0.17));
+  float box = 28.0;
+  float vfall = 19.0 * spd / rangeY;
+  vec2 wv = uWind.xy * ((1.2 + 5.5 * uWind.z) * uWind.w * 1.6);
+  vec2 rel = mod(rnd * box - uCam.xz + wv * (fall * 19.0 / max(vfall, 0.2)), box) - box * 0.5;
+  vec3 vel = vec3(wv.x, -vfall, wv.y);
+  vec3 pos0 = vec3(uCam.x + rel.x, uCam.y + 11.0 - fall * 19.0, uCam.z + rel.y);
+  vec3 vdir = normalize(vel);
+  float size = 0.008 + 0.016 * hc;
+  float len = size * min(1.0 + 0.22 * length(vel) * (0.35 + uWind.z), 6.0);
+  vec3 toCam = normalize(uCam - pos0);
+  vec3 side = normalize(cross(vdir, toCam) + vec3(1e-5, 0.0, 0.0));
+  vec3 p = pos0 - vdir * (aCorner.y * len) + side * (aCorner.x * size);
+  p = mix(uCam + vec3(0.0, -80.0, 0.0), p, on);
+  gl_Position = uVP * vec4(p, 1.0);
+  vUV = aCorner;
+  float dcam = length(pos0 - uCam);
+  float dfade = smoothstep(0.55, 1.5, dcam) * (1.0 - smoothstep(14.0, 19.0, dcam));
+  vFade = on * (0.55 + 0.75 * hc) * dfade * smoothstep(0.0, 0.06, fall) * (1.0 - smoothstep(0.90, 1.0, fall));
+}
+`;
+  const SNOW_FS = `#version 300 es
+precision highp float;
+in vec2 vUV;
+in float vFade;
+out vec4 fragColor;
+uniform float uSnow;
+uniform vec3 uSnowCol;
+void main(){
+  vec2 q = vec2(vUV.x, (vUV.y - 0.5) * 2.0);
+  float d = length(q);
+  float a = (1.0 - smoothstep(0.35, 1.0, d)) * vFade * (0.42 + 0.34 * uSnow);
+  if (a < 0.004) discard;
+  fragColor = vec4(uSnowCol, a);
+}
+`;
+
   // Тёмный силуэт человека вдали: вертикальный билборд, прижатый к земле.
   // При «нырке» сжимается вниз (uFigDive 0..1) и растворяется в тумане/пшенице.
   const FIGURE_VS = `${COMMON}
@@ -870,7 +1001,7 @@ void main(){
   out vec4 fragColor;
   uniform sampler2D uStoneTex;
   uniform vec3 uCam, uLightDir, uLightCol, uAmbTop, uAmbBot, uFogColor;
-  uniform float uFogDensity, uTime, uFlash, uNightK;
+  uniform float uFogDensity, uTime, uFlash, uNightK, uWinter;
   uniform float uWinA, uWinZ, uWinR;
   uniform vec3 uGlowPos;
   uniform vec4 uWind;
@@ -911,14 +1042,22 @@ void main(){
       col = vec3(0.012, 0.012, 0.016) + uAmbTop * 0.03;
     } else {
       vec3 alb = texture(uStoneTex, vUV).rgb;
+      // Зима: снег лежит на площадках, зубцах и уступах (N.y > 0), а наветренные стены припорошены.
+      if (uWinter > 0.001) {
+        float nS = fbm3(vWorld.xz * 0.6 + vec2(vWorld.y * 0.4)) * 0.6 + vnoise(vWorld.xz * 3.1 + vWorld.y * 2.3) * 0.4;
+        float topK = smoothstep(0.15, 0.85, N.y);
+        float wallK = 0.14 + 0.24 * smoothstep(0.1, 0.9, dot(N.xz, normalize(uWind.xy + vec2(1e-5, 0.0))));
+        float snT = clamp(uWinter * (topK * 0.95 + wallK * (0.35 + 0.65 * nS)) * (0.55 + 0.75 * nS), 0.0, 1.0);
+        alb = mix(alb, vec3(0.82, 0.88, 0.97), snT);
+      }
       float ndl = max(dot(N, L), 0.0);
       float csh = cloudShadowAt(vWorld.xz);
       vec3 direct = uLightCol * ndl * csh;
       // Вертикальные стены видят полнеба; сверху (гребни, зубцы, площадки) — всё небо.
       vec3 amb = mix(uAmbBot, uAmbTop, 0.5 + 0.5 * N.y);
       amb = mix((uAmbTop + uAmbBot) * 0.5, amb, mix(0.55, 1.0, abs(N.y)));
-      // Тёплый отблеск золотого поля на стенах — теневой стороне не даёт уйти в синеву.
-      vec3 bounce = vec3(0.55, 0.42, 0.14) * (uLightCol * max(L.y, 0.0) * 0.35 + uAmbTop * 0.25);
+      // Тёплый отблеск золотого поля на стенах — теневой стороне не даёт уйти в синеву (зимой — холодный).
+      vec3 bounce = mix(vec3(0.55, 0.42, 0.14), vec3(0.30, 0.38, 0.52), uWinter) * (uLightCol * max(L.y, 0.0) * 0.35 + uAmbTop * 0.25);
       amb += bounce * (1.0 - 0.5 * abs(N.y));
       col = alb * (direct * 1.05 + amb * 1.1);
       // Свет из бойницы как точечный источник на стене: ярче всего у самой прорези, с затуханием
@@ -1188,7 +1327,7 @@ void main(){
     COMMON, SHADOW, WIND, CLOUDSHADOW, FULLSCREEN_VS,
     SKY_FS, TERRAIN_VS, TERRAIN_FS,
     SOLID_VS, SOLID_FS, CARD_VS, CARD_FS, SHADOW_SOLID_FS, SHADOW_CARD_FS,
-    TRAMPLE_FS, RAIN_VS, RAIN_FS, SPLASH_VS, SPLASH_FS, FIGURE_VS, FIGURE_FS,
+    TRAMPLE_FS, RAIN_VS, RAIN_FS, SPLASH_VS, SPLASH_FS, SNOW_VS, SNOW_FS, FIGURE_VS, FIGURE_FS,
     TOWER_VS, TOWER_FS, TOWERGLOW_VS, TOWERGLOW_FS,
     BRIGHT_FS, BLUR_FS, FINAL_FS
   };

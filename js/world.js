@@ -17,12 +17,16 @@
   }
 
   const WEATHER = {
-    clear: { id: 'clear', name: 'Ясно', wind: 0.22, rain: 0, storm: 0, cloud: 0.50, fog: 1.0, gust: 0.25 },
-    windy: { id: 'windy', name: 'Ветрено', wind: 0.78, rain: 0, storm: 0.08, cloud: 0.42, fog: 0.95, gust: 0.82 },
-    rain: { id: 'rain', name: 'Дождь', wind: 0.55, rain: 0.82, storm: 0.42, cloud: 0.20, fog: 1.65, gust: 0.55 },
-    storm: { id: 'storm', name: 'Гроза', wind: 1.05, rain: 1.0, storm: 0.92, cloud: 0.16, fog: 2.15, gust: 1.0 }
+    clear: { id: 'clear', name: 'Ясно', wind: 0.22, rain: 0, storm: 0, cloud: 0.50, fog: 1.0, gust: 0.25, snow: 0, winter: 0, dark: 0 },
+    windy: { id: 'windy', name: 'Ветрено', wind: 0.78, rain: 0, storm: 0.08, cloud: 0.42, fog: 0.95, gust: 0.82, snow: 0, winter: 0, dark: 0 },
+    rain: { id: 'rain', name: 'Дождь', wind: 0.55, rain: 0.82, storm: 0.42, cloud: 0.20, fog: 1.65, gust: 0.55, snow: 0, winter: 0, dark: 0 },
+    storm: { id: 'storm', name: 'Гроза', wind: 1.05, rain: 1.0, storm: 0.92, cloud: 0.16, fog: 2.15, gust: 1.0, snow: 0, winter: 0, dark: 0 },
+    // Зима: snow — интенсивность снегопада, winter — снежный покров, dark — «тёмная метель».
+    winter: { id: 'winter', name: 'Зима', wind: 0.22, rain: 0, storm: 0, cloud: 0.46, fog: 1.15, gust: 0.25, snow: 0, winter: 1, dark: 0 },
+    snowfall: { id: 'snowfall', name: 'Снегопад', wind: 0.42, rain: 0, storm: 0, cloud: 0.20, fog: 1.9, gust: 0.40, snow: 0.72, winter: 1, dark: 0 },
+    blizzard: { id: 'blizzard', name: 'Метель', wind: 1.35, rain: 0, storm: 0.25, cloud: 0.08, fog: 5.2, gust: 1.30, snow: 1.0, winter: 1, dark: 0.80 }
   };
-  const WEATHER_ORDER = ['clear', 'windy', 'rain', 'storm'];
+  const WEATHER_ORDER = ['clear', 'windy', 'rain', 'storm', 'winter', 'snowfall', 'blizzard'];
   const AUTO_WEATHER = ['clear', 'windy', 'clear', 'rain', 'windy', 'storm', 'rain', 'windy'];
 
   const QUALITY = {
@@ -37,12 +41,12 @@
 
   function newWeatherState(id) {
     const p = WEATHER[id] || WEATHER.clear;
-    return { id: p.id, name: p.name, wind: p.wind, rain: p.rain, storm: p.storm, cloud: p.cloud, fog: p.fog, gust: p.gust };
+    return { id: p.id, name: p.name, wind: p.wind, rain: p.rain, storm: p.storm, cloud: p.cloud, fog: p.fog, gust: p.gust, snow: p.snow, winter: p.winter, dark: p.dark };
   }
 
   function stepWeather(cur, target, dt, speed) {
     const k = 1 - Math.exp(-dt * (speed || 0.35));
-    for (const key of ['wind', 'rain', 'storm', 'cloud', 'fog', 'gust']) cur[key] += (target[key] - cur[key]) * k;
+    for (const key of ['wind', 'rain', 'storm', 'cloud', 'fog', 'gust', 'snow', 'winter', 'dark']) cur[key] += (target[key] - cur[key]) * k;
     cur.id = target.id; cur.name = target.name;
     return cur;
   }
@@ -69,10 +73,18 @@
     const goldK = Math.exp(-Math.pow((sunY - 0.06) / 0.17, 2));
     const st = clamp(weather.storm, 0, 1), rain = clamp(weather.rain, 0, 1), wind = clamp(weather.wind, 0, 1.2);
     const overcast = clamp(st * 0.86 + rain * 0.22, 0, 1);
+    // Зима: winter — снежный покров (0..1), snow — снегопад, dark — «тёмная метель».
+    const winter = clamp(weather.winter || 0, 0, 1), snow = clamp(weather.snow || 0, 0, 1), dark = clamp(weather.dark || 0, 0, 1);
+    const dk = 1 - 0.80 * dark * winter;
 
-    // Солнце и луна как источники света.
-    const sunCol = scale3(mix3([1.24, 0.46, 0.16], [1.18, 1.02, 0.82], sstep(0.03, 0.40, sunY)), sstep(-0.075, 0.035, sunY));
-    const moonCol = scale3([0.25, 0.34, 0.56], sstep(0.0, 0.2, moonY) * 0.95);
+    // Солнце и луна как источники света (зимой — холодный белый свет и приглушённая луна).
+    let sunCol = scale3(mix3([1.24, 0.46, 0.16], [1.18, 1.02, 0.82], sstep(0.03, 0.40, sunY)), sstep(-0.075, 0.035, sunY));
+    let moonCol = scale3([0.25, 0.34, 0.56], sstep(0.0, 0.2, moonY) * 0.95);
+    if (winter > 0.001) {
+      sunCol = mix3(sunCol, scale3([0.92, 0.98, 1.10], 0.72), winter);
+      moonCol = mix3(moonCol, scale3([0.30, 0.40, 0.62], 1.0), winter);
+    }
+    sunCol = scale3(sunCol, dk); moonCol = scale3(moonCol, dk);
     const sunPow = Math.max(sunCol[0], sunCol[1], sunCol[2]);
     const moonPow = Math.max(moonCol[0], moonCol[1], moonCol[2]);
     const useSun = sunPow >= moonPow;
@@ -108,6 +120,22 @@
     cloudShade = mix3(cloudShade, scale3([0.036, 0.042, 0.058], lumDay + 0.08), overcast * 0.88);
     cloudRim = mix3(cloudRim, scale3([0.32, 0.35, 0.42], lumDay + 0.08), overcast * 0.8);
 
+    // Зимняя палитра: холодное небо, светлая дымка, серо-белые облака; в метель всё темнеет.
+    if (winter > 0.001) {
+      const wZen = mix3([0.011, 0.017, 0.044], [0.21, 0.32, 0.52], dayK);
+      const wHor = mix3([0.045, 0.062, 0.108], [0.70, 0.79, 0.90], dayK);
+      const wFog = mix3([0.050, 0.070, 0.118], [0.74, 0.82, 0.92], dayK);
+      const wCL = mix3([0.10, 0.13, 0.21], [0.90, 0.94, 1.02], dayK);
+      const wCS = mix3([0.032, 0.042, 0.070], [0.40, 0.46, 0.56], dayK);
+      const wCR = mix3([0.18, 0.23, 0.34], [0.88, 0.92, 1.00], dayK);
+      zen = scale3(mix3(zen, wZen, winter), dk);
+      hor = scale3(mix3(hor, wHor, winter), dk);
+      fog = scale3(mix3(fog, wFog, winter), dk);
+      cloudLit = scale3(mix3(cloudLit, wCL, winter), dk);
+      cloudShade = scale3(mix3(cloudShade, wCS, winter), dk);
+      cloudRim = scale3(mix3(cloudRim, wCR, winter), dk);
+    }
+
     if (flash > 0) {
       const f = flash;
       zen = add3(zen, [0.30 * f, 0.34 * f, 0.44 * f]);
@@ -126,8 +154,16 @@
     const ambMul = 1 - overcast * 0.45;
     ambTop = scale3(ambTop, ambMul);
     ambBot = scale3(ambBot, ambMul);
+    // Зимой снег ярко рассеивает свет: холодный светлый ambient и в солнечный день, и в сумерки.
+    if (winter > 0.001) {
+      const wTop = mix3([0.072, 0.092, 0.150], [0.42, 0.47, 0.58], dayK);
+      const wBot = mix3([0.050, 0.060, 0.092], [0.30, 0.33, 0.39], dayK);
+      ambTop = scale3(mix3(ambTop, wTop, winter), dk);
+      ambBot = scale3(mix3(ambBot, wBot, winter), dk);
+    }
 
-    const fogDensity = (0.00032 + 0.00007 * nightK + 0.00034 * rain + 0.00052 * st) * weather.fog * (1 + 0.25 * wind * weather.gust);
+    const snowFog = 0.0010 * snow + 0.0016 * dark;
+    const fogDensity = (0.00032 + 0.00007 * nightK + 0.00034 * rain + 0.00052 * st + snowFog) * weather.fog * (1 + 0.25 * wind * weather.gust);
     const wetness = clamp(rain * 1.25, 0, 1);
 
     // Ветер: направление медленно гуляет, сила = базовая + порывы.
@@ -137,11 +173,12 @@
     const gust = 0.22 + weather.gust * 0.8;
 
     // Звёзды видны ночью и тем лучше, чем яснее небо.
-    const stars = nightK * clamp(1 - overcast * 1.25, 0, 1);
+    const stars = nightK * clamp(1 - overcast * 1.25, 0, 1) * (1 - clamp(snow * 1.3 + dark, 0, 1));
     const cloudSpeed = 0.55 + wind * 0.9;
 
     return {
-      sunDir, moonDir, sunY, moonY, lightDir, lightCol, shadowStrength, dayK, nightK, goldK, overcast, wetness,
+      sunDir, moonDir, sunY, moonY, lightDir, lightCol, shadowStrength, dayK, nightK, goldK: goldK * (1 - winter),
+      overcast, wetness, winter, snow, dark,
       zenith: zen, horizon: hor, fogColor: fog, fogDensity,
       cloudLit, cloudShade, cloudRim, cloudThreshold: weather.cloud, stars, cloudSpeed,
       ambTop, ambBot, sunCol, moonCol, flash: flash || 0,

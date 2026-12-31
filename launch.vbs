@@ -5,6 +5,9 @@ Set sh = CreateObject("WScript.Shell")
 Set fso = CreateObject("Scripting.FileSystemObject")
 dir = fso.GetParentFolderName(WScript.ScriptFullName)
 url = "http://127.0.0.1:8095/index.html"
+' Unique query on every launch so Edge never shows a cached old version of the game.
+Dim openUrl
+openUrl = url & "?t=" & CStr(Year(Now)) & CStr(Month(Now)) & CStr(Day(Now)) & CStr(Hour(Now)) & CStr(Minute(Now)) & CStr(Second(Now))
 
 Function SiteUp()
   Dim h
@@ -44,7 +47,7 @@ End If
 edge = "C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
 If Not fso.FileExists(edge) Then edge = "C:\Program Files\Microsoft\Edge\Application\msedge.exe"
 If fso.FileExists(edge) Then
-  sh.Run """" & edge & """ --app=" & url & " --window-size=1280,800", 1, False
+  sh.Run """" & edge & """ --app=" & openUrl & " --window-size=1280,800", 1, False
 Else
-  sh.Run url, 1, False
+  sh.Run openUrl, 1, False
 End If

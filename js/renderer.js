@@ -270,6 +270,7 @@
       trample: mk(S.FULLSCREEN_VS, S.TRAMPLE_FS, 'trample'),
       rain: mk(S.RAIN_VS, S.RAIN_FS, 'rain'),
       splash: mk(S.SPLASH_VS, S.SPLASH_FS, 'splash'),
+      snow: mk(S.SNOW_VS, S.SNOW_FS, 'snow'),
       figure: mk(S.FIGURE_VS, S.FIGURE_FS, 'figure'),
       tower: mk(S.TOWER_VS, S.TOWER_FS, 'tower'),
       towerGlow: mk(S.TOWERGLOW_VS, S.TOWERGLOW_FS, 'towerGlow'),
@@ -438,7 +439,7 @@
   };
 
   Renderer.prototype._initTrample = function () {
-    const gl = this.gl, size = 256, tex = [], fbo = [];
+    const gl = this.gl, size = 512, tex = [], fbo = []; // 0.125 м на тексель: следы-отпечатки на снегу читаются
     for (let i = 0; i < 2; i++) {
       const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, size, size, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
@@ -590,7 +591,8 @@
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   };
 
-  Renderer.prototype.updateTrample = function (dt, tileSize, stamps, count) {
+  // winter (0..1): на снегу следы живут дольше — затухание медленнее (полураспад ~38 с вместо ~10 с).
+  Renderer.prototype.updateTrample = function (dt, tileSize, stamps, count, winter, footX, footZ, rect) {
     const gl = this.gl, T = this.trample;
     if (!T) return;
     const prev = T.idx, dst = 1 - prev;
@@ -599,10 +601,13 @@
     gl.disable(gl.DEPTH_TEST); gl.depthMask(false); gl.disable(gl.BLEND);
     const p = this.prog.trample; gl.useProgram(p.p); const u = p.set;
     gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, T.tex[prev]);
-    u.tex('uPrev', 0); u.f('uDecay', Math.pow(0.9988, Math.min(dt, 0.1) * 60)); u.f('uTileSize', tileSize); u.i('uStampCount', Math.min(8, count));
+    const rate = 0.9988 + 0.0009 * M.clamp(winter || 0, 0, 1);
+    u.tex('uPrev', 0); u.f('uDecay', Math.pow(rate, Math.min(dt, 0.1) * 60)); u.f('uTileSize', tileSize); u.i('uStampCount', Math.min(8, count));
     const arr = new Float32Array(32);
     for (let i = 0; i < Math.min(8, count); i++) { const s = stamps[i]; arr[i * 4] = s[0]; arr[i * 4 + 1] = s[1]; arr[i * 4 + 2] = s[2]; arr[i * 4 + 3] = s[3]; }
     if (p.u.uStamps) gl.uniform4fv(p.u.uStamps, arr);
+    if (p.u.uFootDir) gl.uniform2f(p.u.uFootDir, footX || 0, footZ == null ? -1 : footZ);
+    if (p.u.uRect) gl.uniform1f(p.u.uRect, rect || 0);
     gl.bindVertexArray(this.vao.full.vao); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     gl.bindVertexArray(null);
     T.idx = dst;
@@ -698,7 +703,7 @@
       // на куст вместо 160) — карта теней 2048² всё равно не различает отдельные зёрна, а экономия огромная.
       let p = this.prog.shadowCard, u = p.set; gl.useProgram(p.p);
       u.m4('uVP', shadowVP); u.v3('uCam', F.eye); u.v4('uWind', wind); u.f('uTime', time);
-      u.f('uTrampleSize', F.trampleTile); u.tex('uTrample', 5); u.tex('uCardTex', 0); u.f('uAlphaCut', 0.30); u.i('uLod', 1);
+      u.f('uTrampleSize', F.trampleTile); u.tex('uTrample', 5); u.tex('uCardTex', 0); u.f('uAlphaCut', 0.30); u.i('uLod', 1); u.f('uWinter', L.winter || 0);
       u.tex('uTrailTex', 6); u.v4('uTrailMap', this.trails.map); this._bindTex(6, this.trails.tex);
       gl.bindVertexArray(this.vao.cards[1].vao);
       for (const n of nodes) {
@@ -744,6 +749,8 @@
     u.v4('uWind', wind); u.m4('uShadowVP', shadowVP || mat4.identity(new Float32Array(16)));
     u.f('uShadowOn', shadowOn); u.f('uShadowTexel', 1 / (sh ? sh.size : 1024)); u.f('uShadowStrength', L.shadowStrength);
     u.f('uCloudCover', cloudCover); u.f('uCloudShadow', cloudShadow);
+    u.f('uWinter', L.winter || 0); u.tex('uTrample', 5); u.f('uTrampleSize', F.trampleTile);
+    u.tex('uTrailTex', 6); u.v4('uTrailMap', this.trails.map);
     u.tex('uShadowMap', 4);
     gl.bindVertexArray(this.vao.terrain.vao); gl.drawElements(gl.TRIANGLES, this.terrainIndexCount, gl.UNSIGNED_INT, 0);
     stats.drawCalls += 1; stats.triangles += this.terrainIndexCount / 3;
@@ -753,7 +760,7 @@
     p = this.prog.solid; u = p.set; gl.useProgram(p.p);
     u.m4('uVP', cam.vp); u.v3('uCam', F.eye); u.f('uTime', time); u.v4('uWind', wind);
     u.v3('uLightDir', L.lightDir); u.v3('uLightCol', L.lightCol); u.v3('uAmbTop', L.ambTop); u.v3('uAmbBot', L.ambBot);
-    u.v3('uFogColor', L.fogColor); u.f('uFogDensity', L.fogDensity); u.f('uWetness', L.wetness); u.f('uFlash', L.flash);
+    u.v3('uFogColor', L.fogColor); u.f('uFogDensity', L.fogDensity); u.f('uWetness', L.wetness); u.f('uFlash', L.flash); u.f('uWinter', L.winter || 0);
     u.v4('uGlow', glowPos[0], glowPos[1], glowPos[2], glowK);
     u.m4('uShadowVP', shadowVP || mat4.identity(new Float32Array(16))); u.f('uShadowOn', shadowOn); u.f('uShadowTexel', 1 / (sh ? sh.size : 1024));
     u.f('uCloudCover', cloudCover); u.f('uCloudShadow', cloudShadow);
@@ -772,7 +779,7 @@
     p = this.prog.card; u = p.set; gl.useProgram(p.p);
     u.m4('uVP', cam.vp); u.v3('uCam', F.eye); u.f('uTime', time); u.v4('uWind', wind);
     u.v3('uLightDir', L.lightDir); u.v3('uLightCol', L.lightCol); u.v3('uAmbTop', L.ambTop); u.v3('uAmbBot', L.ambBot);
-    u.v3('uFogColor', L.fogColor); u.f('uFogDensity', L.fogDensity); u.f('uFlash', L.flash);
+    u.v3('uFogColor', L.fogColor); u.f('uFogDensity', L.fogDensity); u.f('uFlash', L.flash); u.f('uWinter', L.winter || 0);
     u.v4('uGlow', glowPos[0], glowPos[1], glowPos[2], glowK);
     u.m4('uShadowVP', shadowVP || mat4.identity(new Float32Array(16))); u.f('uShadowOn', shadowOn); u.f('uShadowTexel', 1 / (sh ? sh.size : 1024));
     u.f('uCloudCover', cloudCover); u.f('uCloudShadow', cloudShadow);
@@ -803,7 +810,7 @@
         u.m4('uVP', cam.vp); u.v3('uCam', F.eye); u.v3('uTowerPos', [tw.x, ty, tw.z]); u.v3('uGlowPos', [gx, gy, gz]);
         u.v3('uLightDir', L.lightDir); u.v3('uLightCol', L.lightCol); u.v3('uAmbTop', L.ambTop); u.v3('uAmbBot', L.ambBot);
         u.v3('uFogColor', L.fogColor); u.f('uFogDensity', L.fogDensity); u.f('uTime', time); u.v4('uWind', wind);
-        u.f('uCloudCover', cloudCover); u.f('uCloudShadow', cloudShadow); u.f('uFlash', L.flash); u.f('uNightK', L.nightK);
+        u.f('uCloudCover', cloudCover); u.f('uCloudShadow', cloudShadow); u.f('uFlash', L.flash); u.f('uNightK', L.nightK); u.f('uWinter', L.winter || 0);
         u.f('uWinA', tw.winA); u.f('uWinZ', tw.winZ); u.f('uWinR', tw.winR);
         u.tex('uStoneTex', 0); this._bindTex(0, this.tex.stone);
         gl.bindVertexArray(this.vao.tower.vao);
@@ -903,6 +910,22 @@
       gl.depthMask(true); gl.disable(gl.BLEND);
     }
 
+    // Снегопад: хлопья-билборды; в метель ветер почти горизонтальный, и хлопья вытягиваются вдоль полёта.
+    if (F.snow > 0.01) {
+      const sn = Math.min(1, F.snow);
+      p = this.prog.snow; u = p.set; gl.useProgram(p.p);
+      const bl = 0.50 + 0.44 * L.dayK, dkS = 1 - 0.32 * (L.dark || 0); // в тёмной метели хлопья приглушённо-серые
+      u.m4('uVP', cam.vp); u.v3('uCam', F.eye); u.f('uTime', time); u.v4('uWind', wind); u.f('uSnow', sn);
+      u.v3('uSnowCol', [0.80 * bl * dkS + 0.14, 0.86 * bl * dkS + 0.14, 0.98 * bl * dkS + 0.16]);
+      gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false);
+      gl.bindVertexArray(this.vao.rain.vao);
+      const snCount = Math.max(1, Math.round(q.rainCount * (0.55 + 0.45 * sn)));
+      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, snCount);
+      gl.bindVertexArray(null);
+      stats.drawCalls += 1; stats.triangles += snCount * 2;
+      gl.depthMask(true); gl.disable(gl.BLEND);
+    }
+
     // ---------- 2. Bloom ----------
     gl.bindFramebuffer(gl.FRAMEBUFFER, bloomA.fbo); gl.viewport(0, 0, bloomA.w, bloomA.h);
     gl.disable(gl.DEPTH_TEST); gl.depthMask(false); gl.disable(gl.BLEND);
@@ -927,7 +950,7 @@
     u.v2('uTan', cam.tanHalf * cam.aspect, cam.tanHalf);
     u.v2('uPrevTan', cam.tanHalf * cam.aspect, cam.tanHalf);
     u.v2('uFlarePos', flareX, flareY); u.f('uFlareK', flareK);
-    u.f('uFxaa', q.fxaa ? 1 : 0); u.f('uContrast', 1.11); u.f('uSat', 1.16); u.f('uVig', 0.30); u.f('uGrain', 0.012);
+    u.f('uFxaa', q.fxaa ? 1 : 0); u.f('uContrast', 1.11); u.f('uSat', 1.16 - 0.10 * (L.winter || 0)); u.f('uVig', 0.30); u.f('uGrain', 0.012);
     gl.bindVertexArray(this.vao.full.vao); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     gl.bindVertexArray(null);
     stats.drawCalls += 7;
