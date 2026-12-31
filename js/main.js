@@ -174,7 +174,7 @@
     const Wt = World.WEATHER[id];
     if (!Wt || S.trans.active) return;
     const curW = (S.weatherTarget.winter || 0) > 0.5, tgtW = !!Wt.winter;
-    if (curW === tgtW) { applyWeatherChoice(id, tgtW); return; }
+    if (curW === tgtW) { applyWeatherChoice(id, false); return; } // внутри сезона — только плавный stepWeather, без мгновенных скачков
     S.trans = { active: true, t: 0, target: id, switched: false, toWinter: tgtW, blur: 0, covered: 0, phase: 'in' };
     S.blinkCount++; S.blinkT = 0;
     lidTop.style.transform = 'translate3d(0,-103%,0)'; lidBot.style.transform = 'translate3d(0,103%,0)';

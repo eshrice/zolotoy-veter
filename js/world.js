@@ -124,7 +124,7 @@
     if (winter > 0.001) {
       const sunVis = sstep(-0.075, 0.035, sunY), moonVis = sstep(0.0, 0.2, moonY);
       sunCol = mix3(sunCol, scale3([1.10, 1.04, 0.96], sunVis * 1.10), winter);
-      moonCol = mix3(moonCol, scale3([0.17, 0.22, 0.36], moonVis), winter);
+      moonCol = mix3(moonCol, scale3([0.120, 0.135, 0.165], moonVis), winter);
     }
     sunCol = scale3(sunCol, dk); moonCol = scale3(moonCol, dk);
     const sunPow = Math.max(sunCol[0], sunCol[1], sunCol[2]);
@@ -222,8 +222,8 @@
     ambBot = scale3(ambBot, ambMul);
     // Зимой снег ярко рассеивает свет: холодный светлый ambient и в солнечный день, и в сумерки.
     if (winter > 0.001) {
-      const wTop = mix3([0.072, 0.092, 0.150], [0.42, 0.47, 0.58], dayK);
-      const wBot = mix3([0.050, 0.060, 0.092], [0.30, 0.33, 0.39], dayK);
+      const wTop = mix3([0.050, 0.056, 0.068], [0.42, 0.47, 0.58], dayK);
+      const wBot = mix3([0.034, 0.038, 0.046], [0.30, 0.33, 0.39], dayK);
       ambTop = scale3(mix3(ambTop, wTop, winter), dk);
       ambBot = scale3(mix3(ambBot, wBot, winter), dk);
       // Снежная мгла днём подсвечивает снег рассеянным светом, чтобы земля не проваливалась в чёрное.

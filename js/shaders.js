@@ -293,7 +293,10 @@ float groundY(vec2 p){ return terrainHeight(p) + uWinter * snowDrift(p); }
 void main(){
   vec2 a = abs(aGrid);
   vec2 off = sign(aGrid) * pow(a, vec2(2.2)) * uExtent;
-  vec2 wp = uCam.xz + off;
+  // Сетка привязана к мировой решётке 0.30 м: камера сдвигает её только целыми шагами,
+  // поэтому снег и сугробы стоят в мире, а не плывут под камерой (вблизи — идеально статично,
+  // вдали — редкие шаги по 0.30 м, незаметные на расстоянии).
+  vec2 wp = floor(uCam.xz / 0.30 + 0.5) * 0.30 + off;
   float y = groundY(wp);
   float e = 0.4 + length(off) * 0.02;
   float hx = groundY(wp + vec2(e, 0.0)) - groundY(wp - vec2(e, 0.0));
@@ -324,6 +327,21 @@ uniform vec2 uSnowFootCenter;
 uniform float uSnowFootTile, uSnowFootOn;
 uniform vec3 uTowerGlowPos, uTowerGlowCol; // огонь башни как точечный источник света для снега
 ${CLOUDSHADOW}
+// Кристаллик снега в ячейке сетки: случайная позиция + случайная микрогрань. Блеск = совпадение
+// нормали грани с полувектором (L+V), лёгкое мерцание; всё статично в мире, искры вспыхивают при движении камеры.
+float snowSparkle(vec2 p, vec3 L, vec3 V, float scale, float seed, float tilt, float sharp, float dens, float rad, float tw){
+  vec2 g = p * scale, c = floor(g), f = fract(g);
+  float r = hash12(c + seed);
+  if (r > dens) return 0.0;
+  vec2 pos = hash22(c + seed * 1.7 + 3.1) * 0.7 + 0.15;
+  float core = smoothstep(rad, rad * 0.22, length(f - pos));
+  if (core <= 0.0) return 0.0;
+  vec2 t = (hash22(c + seed * 2.3 + 7.7) * 2.0 - 1.0) * tilt;
+  vec3 M = normalize(vec3(t.x, 1.0, t.y));
+  float a = max(dot(M, normalize(L + V)), 0.0);
+  float fl = 0.75 + 0.25 * sin(uTime * tw + r * 91.0);
+  return core * pow(a, sharp) * fl;
+}
 void main(){
   if (uSnowFootOn > 0.5) {
     vec2 fuv = (vWorld.xz - uSnowFootCenter) / uSnowFootTile + 0.5;
@@ -370,6 +388,10 @@ void main(){
     float drK = smoothstep(0.26, 2.23, vDrift);
     float sW = ((n3 - 0.5) * 1.15 + (vnoise(p * 8.5 + vec2(4.1, 9.3)) - 0.5) * 0.70) * (0.30 + 0.70 * drK);
     vec2 sg = ws * sW * 0.050 + (vec2(vnoise(p * 3.7 + vec2(1.3)), vnoise(p * 3.7 + vec2(7.9))) - 0.5) * 0.13;
+    // Рыхлая крупа у ног: мелкие бугорки-комочки дают живую фактуру снега (вдали гаснут, чтобы не рябить).
+    vec2 mb = (vec2(vnoise(p * 26.0 + vec2(1.7, 4.2)), vnoise(p * 26.0 + vec2(8.1, 2.9))) - 0.5) * 0.17
+            + (vec2(vnoise(p * 9.0 + vec2(4.4, 1.1)), vnoise(p * 9.0 + vec2(2.2, 7.3))) - 0.5) * 0.10;
+    sg += mb * (1.0 - smoothstep(5.0, 20.0, vDist));
     Nl = normalize(N + vec3(-sg.x, 0.0, -sg.y) * uWinter);
     // Цвет: почти белый снег (как в RDR2), чуть холоднее в ложбинах и теплее на гребнях; крупа и надувы.
     float crest = smoothstep(0.08, 2.55, vDrift);
@@ -402,6 +424,17 @@ void main(){
   // Снег матовый (как в RDR2): почти без широкого блеска, только редкие искры-кристаллики на солнце.
   float glint = pow(ndh, 22.0) * 0.045 + pow(ndh, 220.0) * 0.90 * smoothstep(0.88, 0.99, vnoise(p * 46.0 + vec2(snowN7 * 5.0)));
   col += uLightCol * glint * uWinter * sh * csh * (0.35 + 0.65 * smoothstep(0.18, 1.70, vDrift));
+  // Россыпь ледяных крупинок (как на фото): каждая микрогрань вспыхивает, когда её наклон
+  // совпадает с полувектором солнца и глаза; в тени — холодные искры от неба. Три масштаба:
+  // мелкая пыль у ног, средние искры, крупные льдинки; с расстоянием слои гаснут, чтобы не рябить.
+  if (uWinter > 0.001) {
+    // Мелкая ледяная пыль (шаг 1.25 см), средние крупинки и редкие крупные льдинки.
+    float sp1 = snowSparkle(p, L, V, 80.0, 1.0, 0.40, 70.0, 0.78, 0.20, 8.0) * (1.0 - smoothstep(2.5, 9.0, vDist));
+    float sp2 = snowSparkle(p, L, V, 26.0, 5.0, 0.48, 110.0, 0.72, 0.19, 6.0) * (1.0 - smoothstep(9.0, 30.0, vDist));
+    float sp3 = snowSparkle(p, L, V, 8.0, 9.0, 0.45, 130.0, 0.80, 0.16, 4.0) * (1.0 - smoothstep(20.0, 70.0, vDist));
+    vec3 gc = uLightCol * ndl * sh * csh + uAmbTop * vec3(0.72, 0.84, 1.0) * 0.55;
+    col += gc * (sp1 * 3.6 + sp2 * 5.0 + sp3 * 6.5) * uWinter;
+  }
   // Огонь башни на снегу: тёплый отсвет у подножия + россыпь точечных бликов-искр на ледяных крупинках.
   // В реальности снег — набор микрозеркал: в сторону глаза отражаются только отдельные грани, поэтому
   // вместо сплошного блика видна дорожка редких мерцающих точек в зоне зеркального отражения.
@@ -810,25 +843,45 @@ void main(){
   const FOOT_SHAPE = `
 float sdEll(vec2 p, vec2 c, vec2 r){ vec2 q = (p - c) / r; return (length(q) - 1.0) * min(r.x, r.y); }
 float smin(float a, float b, float k){ float h = clamp(0.5 + 0.5 * (b - a) / k, 0.0, 1.0); return mix(b, a, h) - k * h * (1.0 - h); }
-const float FOOT_DEPTH = 0.155; // базовая глубина ямы (м) × deep (0.66…1.65) = 10…25.5 см
+const float FOOT_DEPTH = 0.175; // базовая глубина ямы (м) × deep (0.66…1.65) = 11.5…29 см
 // Контур подошвы (SDF, метры): пятка, узкий свод, подушечка, большой палец и мизинец; край осыпается шумом.
 // В рыхлом глубоком снегу отпечаток чуть шире реальной подошвы — снег обваливается по краям.
 float footBase(vec2 p, float seed) {
-  float heel = sdEll(p, vec2(-0.100, 0.0), vec2(0.066, 0.047));
-  float arch = sdEll(p, vec2(-0.026, -0.004), vec2(0.075, 0.040));
-  float ball = sdEll(p, vec2(0.048, 0.004), vec2(0.090, 0.062));
-  float bigToe = sdEll(p, vec2(0.126, 0.026), vec2(0.054, 0.042));
-  float smallToe = sdEll(p, vec2(0.116, -0.028), vec2(0.047, 0.035));
+  float heel = sdEll(p, vec2(-0.100, 0.0), vec2(0.072, 0.072));
+  float arch = sdEll(p, vec2(-0.026, -0.004), vec2(0.080, 0.067));
+  float ball = sdEll(p, vec2(0.048, 0.004), vec2(0.096, 0.094));
+  float bigToe = sdEll(p, vec2(0.128, 0.040), vec2(0.058, 0.067));
+  float smallToe = sdEll(p, vec2(0.116, -0.042), vec2(0.052, 0.058));
   float sd = smin(heel, arch, 0.030);
   sd = smin(sd, ball, 0.035);
   sd = smin(sd, smin(bigToe, smallToe, 0.028), 0.030);
-  sd += (fbm3(p * 34.0 + seed * 17.3) - 0.5) * 0.022 + (vnoise(p * 96.0 + seed * 7.1) - 0.5) * 0.008;
+  sd += (fbm3(p * 27.0 + seed * 17.3) - 0.5) * 0.016 + (vnoise(p * 74.0 + seed * 7.1) - 0.5) * 0.006;
   return sd;
 }
-// Крутая стенка ямы: от края контура внутрь 4 см — почти отвесный спуск ко дну.
-float footInside(float sd){ return smoothstep(0.010, -0.030, sd); }
-// Выдавленный валик снега снаружи контура.
-float footRim(float sd){ return smoothstep(0.068, 0.010, sd) * (1.0 - smoothstep(0.014, -0.008, sd)); }
+// Крутая стенка ямы: от края контура внутрь ~2.4 см — почти отвесный спуск ко дну.
+float footInside(float sd){ return smoothstep(0.004, -0.020, sd); }
+// Зона выдавленного валика снаружи контура (узкая, чтобы яма доминировала над каймой).
+float footRim(float sd){ return smoothstep(0.052, 0.008, sd) * (1.0 - smoothstep(0.010, -0.006, sd)); }
+// Отдельный ком снега в ячейке (клеточный шум): бугристый комок, а не сплошная «паутина».
+float clodLayer(vec2 p, float scale, float seed){
+  vec2 g = p * scale, c = floor(g), f = fract(g);
+  float rnd = hash12(c + seed);
+  vec2 o = hash22(c + seed * 1.9 + 2.7) * 0.56 + 0.22;
+  float rad = 0.30 + 0.32 * fract(rnd * 7.13);
+  float d = length(f - o) * (0.78 + 0.44 * vnoise(p * 60.0 + seed * 2.1)); // рваные, не идеально круглые края
+  return smoothstep(rad, rad * 0.40, d) * (0.45 + 0.55 * fract(rnd * 3.7));
+}
+// Комья выдавленного снега (общая формула для геометрии и света): крупные глыбы у кромки,
+// мелкая крошка на них и отдельные комки чуть дальше; 0..1 — относительная высота.
+float footClumps(vec2 p, float seed, float sd){
+  float l1 = clodLayer(p, 22.0, seed * 3.1 + 1.0);   // ~4.5 см комки
+  float l2 = clodLayer(p, 11.0, seed * 5.3 + 7.0);   // ~9 см глыбы
+  float lump = max(l1 * 0.72, l2 * 0.95);
+  float rim = footRim(sd) * (0.30 + 0.70 * lump) * (0.68 + 0.32 * fbm3(p * 9.0 + seed * 5.0));
+  float zone = smoothstep(0.095, 0.045, sd) * (1.0 - smoothstep(0.040, 0.016, sd));
+  float crumb = zone * clodLayer(p, 19.0, seed * 2.3 + 4.0) * 0.42;
+  return rim + crumb;
+}
 `;
   const FOOT_VS = `${COMMON}
 ${FOOT_SHAPE}
@@ -852,10 +905,10 @@ void main(){
   float cy = cos(rot0), sy = sin(rot0);
   vec2 fr = vec2(f.x * cy - f.y * sy, f.x * sy + f.y * cy);
   vec2 rt = vec2(fr.y, -fr.x);
-  vec2 uv = aGrid * vec2(0.235, 0.150);
+  vec2 uv = aGrid * vec2(0.255, 0.185);
   vec2 wp = aInst.xy + fr * uv.x + rt * uv.y;
   float drift = uWinter * snowDrift(wp);
-  // Глубина ямки растёт с высотой сугроба под стопой (0.66…1.65 → 6.6…16.5 см).
+  // Глубина ямки растёт с высотой сугроба под стопой (0.66…1.65 → 11.5…29 см).
   float deep = clamp(0.66 + drift * 0.30, 0.66, 1.65);
   // Геометрическая воронка живёт, пока маска ямки под этим следом открыта (порог 0.5 в TERRAIN_FS).
   // Когда маска заносится снегом (0.50→0.53), вершины плавно поднимаются обратно на поверхность,
@@ -870,9 +923,8 @@ void main(){
   // по краю — выдавленный валик из смещённого снега. Пока маска открыта (geo=1), это настоящая яма.
   float sd = footBase(uv, seed0);
   float inside = footInside(sd);
-  float rimMask = footRim(sd);
-  float rimN = 0.45 + 0.55 * fbm3(uv * 42.0 + seed0 * 3.1);
-  float y = terrainHeight(wp) + drift + 0.032 - FOOT_DEPTH * geo * deep * inside + 0.032 * geo * deep * rimMask * rimN;
+  float clumps = footClumps(uv, seed0, sd);
+  float y = terrainHeight(wp) + drift + 0.022 - FOOT_DEPTH * geo * deep * inside + 0.105 * geo * deep * clumps;
   vDeep = deep;
   vDrift = drift;
   float e = 0.14;
@@ -920,13 +972,12 @@ float footHeight(vec2 p) {
   float lug = mix(smoothstep(0.18, 0.52, chev), smoothstep(0.20, 0.55, bars), smoothstep(0.012, -0.050, p.x + 0.010));
   // Глубина: FOOT_DEPTH (15.5 см) × vDeep (0.66…1.65) = 10…25.5 см; воронка в VS опускает вершины на столько же.
   float depthAmt = FOOT_DEPTH * vStrength * vDeep;
-  // Дно ямы: общая воронка + мелкий рельеф протектора (1.5–2.5 см), чтобы дно читалось слежавшимся снегом.
-  float floorH = -depthAmt * inside * press * (0.88 + 0.12 * lug);
-  // Выдавленный по краям снег: неровный валик снаружи контура.
-  float rimN = 0.45 + 0.55 * fbm3(p * 42.0 + vSeed * 3.1);
-  float rimH = 0.032 * vStrength * vDeep * footRim(sd) * rimN;
-  float crumb = smoothstep(0.66, 0.88, vnoise(p * 82.0 + vSeed * 5.3)) * smoothstep(0.070, 0.012, abs(sd + 0.004)) * 0.018 * vStrength;
-  return floorH + rimH + crumb;
+  // Дно ямы: общая воронка + едва заметный протектор, чтобы дно читалось слежавшимся снегом,
+  // а не «нарисованным» узором (как в глубоком рыхлом снегу).
+  float floorH = -depthAmt * inside * press * (0.992 + 0.008 * lug);
+  // Выдавленные комья снега снаружи контура — та же формула, что в геометрии FOOT_VS.
+  float rimH = 0.105 * vStrength * vDeep * footClumps(p, vSeed, sd);
+  return floorH + rimH;
 }
 
 void main(){
@@ -942,18 +993,18 @@ void main(){
   float floorK = smoothstep(0.08, 0.55, depthK);
   float rimK = clamp(h0 / max(0.032 * vStrength * vDeep, 1e-4), 0.0, 1.0);
 
-  // Свежий снег по краям — ровно того же цвета и яркости, что снег под ногами (TERRAIN_FS), поэтому
+  // Свежий снег по краям — того же цвета и яркости, что снег под ногами (TERRAIN_FS), поэтому
   // патч не читается светлым пятном и ночью не «светится»; слежавшийся холоднее — на дне.
   float grain = fbm3(p * 46.0 + vSeed * 9.0) * 0.6 + vnoise(p * 120.0 + vSeed * 2.0) * 0.4;
   float crest = smoothstep(0.08, 2.55, vDrift);
   vec3 snowTrough = vec3(0.74, 0.81, 0.93);
   vec3 snowCrest = vec3(0.98, 0.99, 1.00);
-  vec3 fresh = mix(snowTrough, snowCrest, clamp(0.30 + crest * 0.48 + grain * 0.32, 0.0, 1.0));
-  fresh *= 0.925 + 0.085 * grain;
+  vec3 fresh = mix(snowTrough, snowCrest, clamp(0.30 + crest * 0.48 + grain * 0.30, 0.0, 1.0));
+  fresh *= 0.955 + 0.055 * grain;
   // Слежавшийся снег на дне — тот же снег, чуть холоднее и плотнее; объём ямы читают свет и тень стенок.
-  vec3 packed = fresh * vec3(0.90, 0.93, 0.98) * (0.94 + 0.09 * grain);
+  vec3 packed = fresh * vec3(0.82, 0.87, 0.97) * (0.95 + 0.06 * grain);
   vec3 alb = mix(fresh, packed, floorK);
-  alb = mix(alb, fresh, rimK * (1.0 - floorK) * 0.15);
+  alb = mix(alb, fresh * 1.04, rimK * (1.0 - floorK) * 0.35); // гребни комьев на солнце светлее
 
   vec3 L = normalize(uLightDir);
   vec3 V = normalize(uCam - vWorld);
@@ -962,12 +1013,14 @@ void main(){
   float snowAO = mix(0.88, 1.0, smoothstep(0.0, 1.96, vDrift));
   vec3 direct = uLightCol * ndl * csh * 1.05;
   vec3 scatter = uLightCol * csh * 0.16; // многократное рассеяние — как у снега TERRAIN_FS
-  vec3 amb = mix(uAmbBot, uAmbTop, 0.5 + 0.5 * N.y) * vec3(0.97, 0.99, 1.04);
-  // Затенение стенками: чем глубже точка в яме, тем меньше неба и рассеянного света она видит.
-  // Без этого дно ямы было бы таким же белым, как поверхность, и яма читалась бы плоским рисунком.
-  float occ = smoothstep(0.10, 0.80, depthK);
-  float skyK = mix(1.0, 0.58, occ);
-  vec3 col = alb * (direct * mix(1.0, 0.90, occ) + scatter * skyK + amb * 0.95 * skyK) * snowAO;
+  vec3 amb = mix(uAmbBot, uAmbTop, 0.5 + 0.5 * N.y);
+  // Затенение стенками: чем глубже точка в яме, тем меньше неба и солнца она видит; в глубине
+  // свет только холодный, отражённый стенками (как синие тени в рыхлом снегу).
+  float occ = smoothstep(0.03, 0.48, depthK);
+  float skyK = mix(1.0, 0.34, occ);
+  float sunK = mix(1.0, 0.34, occ);
+  amb = mix(amb, amb * vec3(0.64, 0.80, 1.06), occ);
+  vec3 col = alb * (direct * sunK + scatter * skyK + amb * 0.95 * skyK) * snowAO;
   // Матовый снег: слабый блик на стенках и редкая искра.
   vec3 H = normalize(L + V);
   float ndh = max(dot(N, H), 0.0);
@@ -993,8 +1046,8 @@ void main(){
   // Патч прозрачен везде, кроме самого отпечатка и валика выдавленного снега вокруг него.
   // Внутри контура (sd<0) — непрозрачен: на этом участке террейн вырезан, и видна настоящая ямка.
   float sd = footBase(p, vSeed);
-  float mask = smoothstep(0.085, 0.040, sd);
-  float edge = 1.0 - smoothstep(0.86, 1.0, max(abs(p.x) / 0.235, abs(p.y) / 0.150));
+  float mask = smoothstep(0.115, 0.040, sd);
+  float edge = 1.0 - smoothstep(0.88, 1.0, max(abs(p.x) / 0.255, abs(p.y) / 0.185));
   // Пока ямка вырезана в террейне (маска > 0.5), патч обязан быть непрозрачным, иначе сквозь него видно пустоту.
   float hole = 0.0;
   if (uSnowFootOn > 0.5) {
@@ -1033,13 +1086,13 @@ void main(){
     if (i >= uCount) break;
     vec4 a = uStA[i], b = uStB[i];
     vec2 d = wp - a.xy;
-    if (abs(d.x) > 0.36 || abs(d.y) > 0.36) continue;
+    if (abs(d.x) > 0.38 || abs(d.y) > 0.38) continue;
     vec2 f = normalize(a.zw + vec2(1e-5, 0.0));
     float cy = cos(b.x), sy = sin(b.x);
     vec2 fr = vec2(f.x * cy - f.y * sy, f.x * sy + f.y * cy);
     vec2 rt = vec2(fr.y, -fr.x);
     vec2 uv = vec2(dot(d, fr), dot(d, rt));
-    if (abs(uv.x) > 0.32 || abs(uv.y) > 0.22) continue;
+    if (abs(uv.x) > 0.34 || abs(uv.y) > 0.24) continue;
     float sd = footBase(uv, b.z);
     // Ямка: внутри контура подошвы (тот же порог, что footInside в патче); патч поверх неё непрозрачен.
     m = max(m, footInside(sd) * b.y);
