@@ -289,6 +289,7 @@
       figure: mk(S.FIGURE_VS, S.FIGURE_FS, 'figure'),
       tower: mk(S.TOWER_VS, S.TOWER_FS, 'tower'),
       towerGlow: mk(S.TOWERGLOW_VS, S.TOWERGLOW_FS, 'towerGlow'),
+      ruin: mk(S.RUIN_VS, S.RUIN_FS, 'ruin'),
       bright: mk(S.FULLSCREEN_VS, S.BRIGHT_FS, 'bright'),
       blur: mk(S.FULLSCREEN_VS, S.BLUR_FS, 'blur'),
       final: mk(S.FULLSCREEN_VS, S.FINAL_FS, 'final')
@@ -381,21 +382,22 @@
       this.vao.cards[lod] = { ...this._vao([{ loc: 0, size: 3, stride: 20, offset: 0 }, { loc: 1, size: 2, stride: 20, offset: 12 }], c.verts, c.idx), indexCount: c.indexCount, tris: c.tris };
     }
 
-    // Башня (js/tower-data.js): pos3 + nrm3 + uv2 + mat1 в одном буфере, вершины подряд (drawArrays).
-    const tw = global.WHEAT_TOWER;
-    if (tw) {
-      const n = tw.pos.length / 3, arr = new Float32Array(n * 9);
+    // Башня (js/tower-data.js) и развалины избы (js/ruin-data.js): pos3 + nrm3 + uv2 + mat1 в одном буфере, вершины подряд (drawArrays).
+    for (const key of ['tower', 'ruin']) {
+      const src = key === 'tower' ? global.WHEAT_TOWER : global.WHEAT_RUIN;
+      if (!src) continue;
+      const n = src.pos.length / 3, arr = new Float32Array(n * 9);
       for (let i = 0; i < n; i++) {
         const o = i * 9, p3 = i * 3, p2 = i * 2;
-        arr[o] = tw.pos[p3]; arr[o + 1] = tw.pos[p3 + 1]; arr[o + 2] = tw.pos[p3 + 2];
-        arr[o + 3] = tw.nrm[p3]; arr[o + 4] = tw.nrm[p3 + 1]; arr[o + 5] = tw.nrm[p3 + 2];
-        arr[o + 6] = tw.uv[p2]; arr[o + 7] = tw.uv[p2 + 1]; arr[o + 8] = tw.mat[i];
+        arr[o] = src.pos[p3]; arr[o + 1] = src.pos[p3 + 1]; arr[o + 2] = src.pos[p3 + 2];
+        arr[o + 3] = src.nrm[p3]; arr[o + 4] = src.nrm[p3 + 1]; arr[o + 5] = src.nrm[p3 + 2];
+        arr[o + 6] = src.uv[p2]; arr[o + 7] = src.uv[p2 + 1]; arr[o + 8] = src.mat[i];
       }
-      this.vao.tower = this._vao([
+      this.vao[key] = this._vao([
         { loc: 0, size: 3, stride: 36, offset: 0 }, { loc: 1, size: 3, stride: 36, offset: 12 },
         { loc: 2, size: 2, stride: 36, offset: 24 }, { loc: 3, size: 1, stride: 36, offset: 32 }
       ], arr, null);
-      this.towerVerts = n;
+      this[key + 'Verts'] = n;
     }
   };
 
@@ -986,6 +988,24 @@
       stats.drawCalls++; stats.instances += n.count; stats.triangles += n.count * c.tris;
     }
     gl.bindVertexArray(null);
+    }
+
+    // Развалины избы у середины пути к башне: одна отрисовка (~4,5 тыс. треугольников), отсечение по пирамиде видимости.
+    if (this.vao.ruin && global.WHEAT_RUIN) {
+      const ru = global.WHEAT_RUIN, ry = W.World.height(ru.x, ru.z) + 0.26; // цоколь заглублён, пол выше рельефа
+      const rf = M.frustumFromVP(cam.vp);
+      if (M.aabbInFrustum(rf, ru.x - 7.4, ry - 0.1, ru.z - 5.5, ru.x + 5.5, ry + 5.1, ru.z + 6.2)) {
+        p = this.prog.ruin; u = p.set; gl.useProgram(p.p);
+        u.m4('uVP', cam.vp); u.v3('uCam', F.eye); u.v3('uRuinPos', [ru.x, ry, ru.z]);
+        u.v3('uLightDir', L.lightDir); u.v3('uLightCol', L.lightCol); u.v3('uAmbTop', L.ambTop); u.v3('uAmbBot', L.ambBot);
+        u.v3('uFogColor', L.fogColor); u.f('uFogDensity', L.fogDensity); u.f('uTime', time); u.v4('uWind', wind);
+        u.f('uCloudCover', cloudCover); u.f('uCloudShadow', cloudShadow); u.f('uFlash', L.flash);
+        u.f('uWinter', L.winter || 0); u.f('uWetness', L.wetness);
+        gl.bindVertexArray(this.vao.ruin.vao);
+        gl.drawArrays(gl.TRIANGLES, 0, this.ruinVerts);
+        gl.bindVertexArray(null);
+        stats.drawCalls += 1; stats.triangles += this.ruinVerts / 3;
+      }
     }
 
     // Каменная башня-ориентир вдали: одна отрисовка (~2 тыс. треугольников), отсечение по пирамиде видимости.

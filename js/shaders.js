@@ -1584,6 +1584,94 @@ void main(){
   }
   `;
 
+  // ============================== РАЗВАЛИНЫ ИЗБЫ ==============================
+  // Материалы (aMat): 0 брёвна, 1 доски, 2 кровля, 3 тёмные проёмы, 4 дверь, 5 снег (только зимой), 6 цоколь.
+  const RUIN_VS = `#version 300 es
+  precision highp float;
+  layout(location = 0) in vec3 aPos;
+  layout(location = 1) in vec3 aNrm;
+  layout(location = 2) in vec2 aUV;
+  layout(location = 3) in float aMat;
+  uniform mat4 uVP;
+  uniform vec3 uRuinPos;
+  out vec3 vWorld;
+  out vec3 vNrm;
+  out vec2 vUV;
+  out float vMat;
+  void main(){
+    vec3 wp = uRuinPos + aPos;
+    vWorld = wp; vNrm = aNrm; vUV = aUV; vMat = aMat;
+    gl_Position = uVP * vec4(wp, 1.0);
+  }
+  `;
+  const RUIN_FS = `${COMMON}
+  in vec3 vWorld;
+  in vec3 vNrm;
+  in vec2 vUV;
+  in float vMat;
+  out vec4 fragColor;
+  uniform vec3 uCam, uRuinPos, uLightDir, uLightCol, uAmbTop, uAmbBot, uFogColor;
+  uniform float uFogDensity, uTime, uFlash, uWinter, uWetness;
+  uniform vec4 uWind;
+  ${CLOUDSHADOW}
+  void main(){
+    float m = vMat;
+    // Снежные нашлёпки на кровле и навесе существуют только зимой.
+    if (m > 4.5 && m < 5.5 && uWinter < 0.5) discard;
+    vec3 N = normalize(vNrm);
+    vec3 L = normalize(uLightDir);
+    float csh = cloudShadowAt(vWorld.xz);
+    float grain = fbm3(vec2(vUV.x * 4.5, vUV.y * 26.0)) * 0.62 + vnoise(vec2(vUV.x * 14.0, vUV.y * 70.0)) * 0.38;
+    float weather = 0.80 + 0.40 * vnoise(vWorld.xz * 1.7 + vWorld.y * 1.3);
+    vec3 alb;
+    bool snow = m > 4.5 && m < 5.5, dark = m > 2.5 && m < 3.5;
+    if (dark) {
+      alb = vec3(0.014, 0.013, 0.013);
+    } else if (snow) {
+      float sn = 0.84 + 0.16 * fbm3(vWorld.xz * 1.9 + vWorld.y * 1.11);
+      alb = mix(vec3(0.80, 0.86, 0.96), vec3(0.99, 0.99, 1.0), sn * 0.75);
+    } else if (m > 5.5) {
+      // Тёмный цоколь-подсыпка.
+      alb = vec3(0.20, 0.18, 0.16) * (0.72 + 0.5 * grain) * weather;
+    } else {
+      vec3 base;
+      if (m < 0.5) base = vec3(0.40, 0.32, 0.24);        // брёвна
+      else if (m > 3.5) base = vec3(0.50, 0.27, 0.12);   // дверь
+      else if (m > 1.5) base = vec3(0.25, 0.21, 0.17);   // доски кровли
+      else base = vec3(0.44, 0.37, 0.28);                // доски фронтона и рам
+      // Волокна вдоль UV.x, выветривание крупными пятнами, сырость и мох у земли, дождь мочит дерево.
+      alb = base * (0.62 + 0.62 * grain) * weather;
+      float damp = smoothstep(1.25, 0.35, vWorld.y - uRuinPos.y);
+      alb = mix(alb, alb * vec3(0.56, 0.62, 0.44), damp * 0.55);
+      alb *= 1.0 - 0.32 * uWetness;
+    }
+    float ndl = max(dot(N, L), 0.0);
+    vec3 direct = uLightCol * ndl * csh;
+    vec3 amb = mix(uAmbBot, uAmbTop, 0.5 + 0.5 * N.y);
+    vec3 col;
+    if (dark) {
+      col = alb + uAmbTop * 0.035;
+    } else if (snow) {
+      col = alb * (direct * 0.80 + amb * 1.45);
+    } else {
+      vec3 bounce = mix(vec3(0.55, 0.42, 0.14), vec3(0.30, 0.38, 0.52), uWinter) * (uLightCol * max(L.y, 0.0) * 0.32 + uAmbTop * 0.22);
+      amb += bounce * (1.0 - 0.5 * abs(N.y));
+      col = alb * (direct * 1.10 + amb * 1.15);
+      // Зима: снег задерживается на горизонтальных и почти горизонтальных поверхностях.
+      if (uWinter > 0.001) {
+        float nS = fbm3(vWorld.xz * 0.9 + vec2(vWorld.y * 0.5)) * 0.6 + vnoise(vWorld.xz * 3.3 + vWorld.y * 2.1) * 0.4;
+        float topK = smoothstep(0.42, 0.86, N.y);
+        float snT = clamp(uWinter * topK * (0.55 + 0.85 * nS), 0.0, 1.0);
+        vec3 snCol = alb * (direct * 0.80 + amb * 1.45);
+        col = mix(col, snCol, snT);
+      }
+    }
+    col += vec3(0.9, 0.95, 1.0) * uFlash * 0.06 * (1.0 - float(dark));
+    col = mix(col, uFogColor, fogAmount(distance(uCam, vWorld), uFogDensity));
+    fragColor = vec4(col, 1.0);
+  }
+  `;
+
   // Ореол вокруг бойницы: вытянутый по вертикали (форма прорези), тёплое ядро → янтарная середина → оранжевая дымка.
   // Размер и яркость зависят от расстояния: вблизи — лишь лёгкое свечение поверх камня, вдали — заметный огонёк.
   const TOWERGLOW_VS = `#version 300 es
@@ -1837,7 +1925,7 @@ void main(){
     SKY_FS, TERRAIN_VS, TERRAIN_FS,
     SOLID_VS, SOLID_FS, CARD_VS, CARD_FS, SHADOW_SOLID_FS, SHADOW_CARD_FS,
     TRAMPLE_FS, FOOT_VS, FOOT_FS, CRUMB_VS, CRUMB_FS, SNOWFOOT_FS, RAIN_VS, RAIN_FS, SPLASH_VS, SPLASH_FS, SNOW_VS, SNOW_FS, FIGURE_VS, FIGURE_FS,
-    TOWER_VS, TOWER_FS, TOWERGLOW_VS, TOWERGLOW_FS,
+    TOWER_VS, TOWER_FS, TOWERGLOW_VS, TOWERGLOW_FS, RUIN_VS, RUIN_FS,
     BRIGHT_FS, BLUR_FS, FINAL_FS
   };
 })(window);

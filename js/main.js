@@ -618,6 +618,17 @@
         const tx = S.x - tw.x, tz = S.z - tw.z, td = Math.hypot(tx, tz);
         if (td < 4.5 && td > 1e-4) { S.x = tw.x + tx / td * 4.5; S.z = tw.z + tz / td * 4.5; }
       }
+      // Стены избы непроходимы (крыльцо и рухнувшая пристройка остаются открытыми).
+      const ru = global.WHEAT_RUIN;
+      if (ru) {
+        const ca = Math.cos(ru.yaw), sa = Math.sin(ru.yaw), dxr = S.x - ru.x, dzr = S.z - ru.z;
+        let lx = dxr * ca - dzr * sa, lz = dxr * sa + dzr * ca;
+        const hx = 3.55, hz = 3.7;
+        if (Math.abs(lx) < hx && Math.abs(lz) < hz) {
+          if (hx - Math.abs(lx) < hz - Math.abs(lz)) lx = (lx < 0 ? -1 : 1) * hx; else lz = (lz < 0 ? -1 : 1) * hz;
+          S.x = ru.x + lx * ca + lz * sa; S.z = ru.z - lx * sa + lz * ca;
+        }
+      }
       const moved = Math.hypot(dx, dz);
       const vlen = Math.hypot(S.vx, S.vz);
       if (vlen > 0.05) { footX = S.vx / vlen; footZ = S.vz / vlen; } // носок следа — по направлению движения
