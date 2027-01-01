@@ -284,6 +284,7 @@
       splash: mk(S.SPLASH_VS, S.SPLASH_FS, 'splash'),
       snow: mk(S.SNOW_VS, S.SNOW_FS, 'snow'),
       foot: mk(S.FOOT_VS, S.FOOT_FS, 'foot'),
+      crumb: mk(S.CRUMB_VS, S.CRUMB_FS, 'crumb'),
       snowFoot: mk(S.FULLSCREEN_VS, S.SNOWFOOT_FS, 'snowFoot'),
       figure: mk(S.FIGURE_VS, S.FIGURE_FS, 'figure'),
       tower: mk(S.TOWER_VS, S.TOWER_FS, 'tower'),
@@ -401,7 +402,7 @@
   // Следы на снегу: сетка патча 27×27 (инстансится на каждый отпечаток) + динамический буфер инстансов.
   // ~1.9×1.3 см на ячейку — геометрическая воронка ямки и комья по краю читаются объёмно, а не гранёно.
   Renderer.prototype._initFootprints = function () {
-    const gl = this.gl, n = 26, verts = [], idx = [];
+    const gl = this.gl, n = 28, verts = [], idx = [];
     for (let j = 0; j <= n; j++) for (let i = 0; i <= n; i++) verts.push(-1 + 2 * i / n, -1 + 2 * j / n);
     for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
       const a = j * (n + 1) + i, b = a + 1, c = a + n + 1, d = c + 1;
@@ -415,7 +416,28 @@
     const inst = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, inst); gl.bufferData(gl.ARRAY_BUFFER, max * 32, gl.DYNAMIC_DRAW);
     gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 32, 0); gl.vertexAttribDivisor(1, 1);
     gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 4, gl.FLOAT, false, 32, 16); gl.vertexAttribDivisor(2, 1);
+    // Комья снега: 18 октаэдров-комков на отпечаток (3 вершины на грань, плоские нормали).
+    const oct = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
+    const faces = [[0, 2, 4], [2, 1, 4], [1, 3, 4], [3, 0, 4], [2, 0, 5], [1, 2, 5], [3, 1, 5], [0, 3, 5]];
+    const CRUMBS = 22, ca = [];
+    for (let k = 0; k < CRUMBS; k++) for (const fc of faces) {
+      const A = oct[fc[0]], B = oct[fc[1]], C = oct[fc[2]];
+      let nx = (B[1] - A[1]) * (C[2] - A[2]) - (B[2] - A[2]) * (C[1] - A[1]);
+      let ny = (B[2] - A[2]) * (C[0] - A[0]) - (B[0] - A[0]) * (C[2] - A[2]);
+      let nz = (B[0] - A[0]) * (C[1] - A[1]) - (B[1] - A[1]) * (C[0] - A[0]);
+      const nl = Math.hypot(nx, ny, nz) || 1; nx /= nl; ny /= nl; nz /= nl;
+      for (const v of [A, B, C]) ca.push(v[0], v[1], v[2], nx, ny, nz, k);
+    }
+    const cvao = gl.createVertexArray(); gl.bindVertexArray(cvao);
+    const cb = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, cb); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(ca), gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 28, 0);
+    gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 28, 12);
+    gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 1, gl.FLOAT, false, 28, 24);
+    gl.bindBuffer(gl.ARRAY_BUFFER, inst);
+    gl.enableVertexAttribArray(3); gl.vertexAttribPointer(3, 4, gl.FLOAT, false, 32, 0); gl.vertexAttribDivisor(3, 1);
+    gl.enableVertexAttribArray(4); gl.vertexAttribPointer(4, 4, gl.FLOAT, false, 32, 16); gl.vertexAttribDivisor(4, 1);
     gl.bindVertexArray(null);
+    this.crumb = { vao: cvao, verts: CRUMBS * faces.length * 3, tris: CRUMBS * faces.length };
     this.foot = { vao, ib: inst, max, indexCount: idx.length };
   };
 
@@ -906,6 +928,19 @@
       gl.bindVertexArray(null);
       gl.disable(gl.POLYGON_OFFSET_FILL); gl.depthMask(true); gl.disable(gl.BLEND);
       stats.drawCalls += 1; stats.triangles += fc * (this.foot.indexCount / 3); stats.footprints = fc;
+
+      // Комья снега, выброшенные шагом: объёмные кусочки вокруг каждого следа (веером, дальше впереди носка).
+      p = this.prog.crumb; u = p.set; gl.useProgram(p.p);
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.foot.ib);
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, F.footData, 0, fc * 8);
+      u.m4('uVP', cam.vp); u.v3('uCam', F.eye); u.f('uWinter', L.winter || 0); u.f('uTime', time);
+      u.v4('uWind', wind); u.f('uCloudCover', cloudCover); u.f('uCloudShadow', cloudShadow);
+      u.v3('uLightDir', L.lightDir); u.v3('uLightCol', L.lightCol); u.v3('uAmbTop', L.ambTop); u.v3('uAmbBot', L.ambBot);
+      u.v3('uFogColor', L.fogColor); u.f('uFogDensity', L.fogDensity);
+      gl.bindVertexArray(this.crumb.vao);
+      gl.drawArraysInstanced(gl.TRIANGLES, 0, this.crumb.verts, fc);
+      gl.bindVertexArray(null);
+      stats.drawCalls += 1; stats.triangles += fc * this.crumb.tris;
     }
 
     // Пшеница: объёмный LOD0 и карточки LOD1..4. Зимой поле убрано — проходы пропускаем целиком.

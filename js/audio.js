@@ -80,6 +80,7 @@
   };
 
   AudioEngine.prototype._masterTarget = function () {
+    if (/[?&]mute\b/.test(global.location.search)) return 0; // беззвучный прогон для отладки: index.html?mute=1
     return this.vol.master * (this.mode === 'play' ? 1.0 : 0.16);
   };
 

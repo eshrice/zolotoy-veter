@@ -30,6 +30,7 @@
     cycleTime: 240, // 16:00 — до заката ~30 секунд при обычной скорости
     timeSpeed: [1, 10, 60].includes(saved.timeSpeed) ? saved.timeSpeed : 1,
     autoWeather: !!saved.autoWeather,
+    winterEnabled: !!saved.winterEnabled, // зимний режим по умолчанию выключен и включается в настройках
     weatherId: 'clear',
     weatherTarget: World.WEATHER.clear,
     weather: World.newWeatherState('clear'),
@@ -53,7 +54,7 @@
     save() {
       try {
         localStorage.setItem(STORE_KEY, JSON.stringify({
-          quality: S.qualityId, renderRes: S.renderRes, timeSpeed: S.timeSpeed, autoWeather: S.autoWeather, sensitivity: Math.round(S.sensitivity * 100)
+          quality: S.qualityId, renderRes: S.renderRes, timeSpeed: S.timeSpeed, autoWeather: S.autoWeather, winterEnabled: S.winterEnabled, sensitivity: Math.round(S.sensitivity * 100)
         }));
       } catch (e) { /* приватный режим — просто не сохраняем */ }
     }
@@ -131,17 +132,23 @@
   }
 
   // ---------- Погода / время ----------
-  const weatherRow = $('weatherRow'), timeSpeedRow = $('timeSpeedRow'), qualityRow = $('qualityRow'), resRow = $('resRow');
+  const weatherRow = $('weatherRow'), winterRow = $('winterRow'), winterMode = $('winterMode'), timeSpeedRow = $('timeSpeedRow'), qualityRow = $('qualityRow'), resRow = $('resRow');
   function syncSeg(row, attr, val) {
     if (!row) return;
     for (const b of row.querySelectorAll('button')) b.classList.toggle('on', b.dataset[attr] === String(val));
+  }
+  function syncWeatherUi() {
+    syncSeg(weatherRow, 'weather', S.weatherId);
+    syncSeg(winterRow, 'weather', S.weatherId);
+    winterMode.checked = S.winterEnabled;
+    winterRow.style.display = S.winterEnabled ? '' : 'none';
   }
   function setWeather(id, fast) {
     if (!World.WEATHER[id]) return;
     S.weatherId = id; S.weatherTarget = World.WEATHER[id];
     S.autoWeatherTimer = 46;
     S.nextLightning = Math.min(S.nextLightning, 2.0);
-    syncSeg(weatherRow, 'weather', id);
+    syncWeatherUi();
     if (fast) World.stepWeather(S.weather, S.weatherTarget, 1, 6);
   }
   function clearPrints() { S.prints.length = 0; S.printNext = 0; S.printCount = 0; S.printAccum = 0; S.printQueue.length = 0; }
@@ -163,8 +170,8 @@
     }
   }
   function nextWeather() {
-    const i = World.WEATHER_ORDER.indexOf(S.weatherId);
-    chooseWeather(World.WEATHER_ORDER[(i + 1) % World.WEATHER_ORDER.length]);
+    const list = World.WEATHER_ORDER.filter((id) => S.winterEnabled || !World.WEATHER[id].winter);
+    chooseWeather(list[(list.indexOf(S.weatherId) + 1) % list.length]);
   }
   // Переход «лето ↔ зима»: 0.55 с створки слетаются и кадр уходит в гауссово размытие; 1.0 с глаза закрыты
   // (экран полностью чёрный, под створками подменяется сезон); 0.62 с створки разлетаются и размытие тает.
@@ -173,6 +180,7 @@
   function chooseWeather(id) {
     const Wt = World.WEATHER[id];
     if (!Wt || S.trans.active) return;
+    if (Wt.winter && !S.winterEnabled) return; // зима недоступна, пока не включена в настройках
     const curW = (S.weatherTarget.winter || 0) > 0.5, tgtW = !!Wt.winter;
     if (curW === tgtW) { applyWeatherChoice(id, false); return; } // внутри сезона — только плавный stepWeather, без мгновенных скачков
     S.trans = { active: true, t: 0, target: id, switched: false, toWinter: tgtW, blur: 0, covered: 0, phase: 'in' };
@@ -257,7 +265,14 @@
     $('timeOut').textContent = World.clockString(h / 24);
   }
 
-  weatherRow.addEventListener('click', (e) => { const b = e.target.closest('button[data-weather]'); if (b) chooseWeather(b.dataset.weather); });
+  for (const row of [weatherRow, winterRow]) row.addEventListener('click', (e) => { const b = e.target.closest('button[data-weather]'); if (b) chooseWeather(b.dataset.weather); });
+  winterMode.addEventListener('change', (e) => {
+    S.winterEnabled = e.target.checked;
+    S.save();
+    winterRow.style.display = S.winterEnabled ? '' : 'none';
+    if (S.winterEnabled) { if ((S.weatherTarget.winter || 0) < 0.5) chooseWeather('winter'); }
+    else if ((S.weatherTarget.winter || 0) > 0.5) chooseWeather('clear');
+  });
   timeSpeedRow.addEventListener('click', (e) => { const b = e.target.closest('button[data-speed]'); if (b) setTimeSpeed(Number(b.dataset.speed)); });
   qualityRow.addEventListener('click', (e) => { const b = e.target.closest('button[data-quality]'); if (b) setQuality(b.dataset.quality); });
   if (resRow) resRow.addEventListener('click', (e) => { const b = e.target.closest('button[data-res]'); if (b) setRenderRes(Number(b.dataset.res)); });
@@ -293,7 +308,7 @@
     const h = (((S.cycleTime / World.CYCLE_SECONDS) % 1 + 1) % 1) * 24;
     $('timeSlider').value = String(h);
     $('timeOut').textContent = World.clockString(h / 24);
-    syncSeg(weatherRow, 'weather', S.weatherId);
+    syncWeatherUi();
     syncSeg(timeSpeedRow, 'speed', S.timeSpeed);
     syncSeg(qualityRow, 'quality', S.qualityId);
     syncSeg(resRow, 'res', S.renderRes);
@@ -411,9 +426,9 @@
     else if (c === 'Digit2') chooseWeather('windy');
     else if (c === 'Digit3') chooseWeather('rain');
     else if (c === 'Digit4') chooseWeather('storm');
-    else if (c === 'Digit5') chooseWeather('winter');
-    else if (c === 'Digit6') chooseWeather('snowfall');
-    else if (c === 'Digit7') chooseWeather('blizzard');
+    else if (S.winterEnabled && c === 'Digit5') chooseWeather('winter');
+    else if (S.winterEnabled && c === 'Digit6') chooseWeather('snowfall');
+    else if (S.winterEnabled && c === 'Digit7') chooseWeather('blizzard');
     else if (c === 'KeyR') nextWeather();
     else if (c === 'KeyT') setTimeSpeed(S.timeSpeed === 1 ? 10 : S.timeSpeed === 10 ? 60 : 1);
     else if (c === 'KeyM') switchMusic(1);
@@ -613,18 +628,21 @@
         if (S.stepAccum >= stride) {
           S.stepAccum -= stride;
           S.stepSide = -S.stepSide;
-          audio.footstep({ speed: clamp(speedK * 0.6, 0.25, 1), wet: S.light ? S.light.wetness : 0, side: S.stepSide, snow: winterOn ? 1 : 0 });
           const rx = cy, rz = -sy;
-          // Лето: в пшенице — круглый притопт (зимой отпечатки ставятся своим шагом, см. ниже).
-          if (!winterOn) stamps.push([S.x + rx * S.stepSide * 0.17, S.z + rz * S.stepSide * 0.17, 0.33, 0.95]);
+          // Лето: звук шага и круглый притопт в пшенице. Зимой звук и отпечаток ставятся вместе ниже.
+          if (!winterOn) {
+            audio.footstep({ speed: clamp(speedK * 0.6, 0.25, 1), wet: S.light ? S.light.wetness : 0, side: S.stepSide, snow: 0 });
+            stamps.push([S.x + rx * S.stepSide * 0.17, S.z + rz * S.stepSide * 0.17, 0.33, 0.95]);
+          }
         }
-        // Зима: реальный шаг следа ~0.64 м (бег ~0.86 м) — густая цепочка отпечатков, не привязанная к звуковому шагу.
+        // Зима: шаг следа ~1.15 м (бег ~1.45 м); отпечаток и хруст снега — в один момент, ~1.9 шага/с.
         if (winterOn) {
           S.printAccum += moved;
-          const pStride = sprint ? 0.86 : 0.64;
+          const pStride = sprint ? 1.45 : 1.15;
           if (S.printAccum >= pStride) {
             S.printAccum -= pStride;
             S.printSide = -S.printSide;
+            audio.footstep({ speed: clamp(speedK * 0.6, 0.25, 1), wet: 0, side: S.printSide, snow: 1 });
             const fx2 = vlen > 0.05 ? S.vx / vlen : footX, fz2 = vlen > 0.05 ? S.vz / vlen : footZ;
             const rx = cy, rz = -sy;
             addPrint(S.x + rx * S.printSide * 0.105 + fx2 * 0.02, S.z + rz * S.printSide * 0.105 + fz2 * 0.02, fx2, fz2, S.printSide * 0.10);
@@ -754,7 +772,7 @@
         player: { x: S.x, y: L ? World.height(S.x, S.z) + (S.weather.winter || 0) * World.snowDrift(S.x, S.z) + 1.72 : null, z: S.z, yaw: S.camYaw, pitch: S.camPitch, targetYaw: S.yaw, targetPitch: S.pitch }, resScale: S.resScale, loadScale: S.loadScale,
         figure: { state: S.fig.state, timer: S.fig.timer, x: S.fig.x, z: S.fig.z, variant: S.fig.variant, approach: S.fig.approach, spot: S.fig.spot },
         prints: S.printCount,
-        winter: { on: +(S.weather.winter || 0).toFixed(2), snow: +(S.weather.snow || 0).toFixed(2), dark: +(S.weather.dark || 0).toFixed(2), blinkCount: S.blinkCount, blinkT: +S.blinkT.toFixed(2), blinking: S.trans.active,
+        winter: { on: +(S.weather.winter || 0).toFixed(2), enabled: S.winterEnabled, snow: +(S.weather.snow || 0).toFixed(2), dark: +(S.weather.dark || 0).toFixed(2), blinkCount: S.blinkCount, blinkT: +S.blinkT.toFixed(2), blinking: S.trans.active,
           transition: { active: S.trans.active, phase: S.trans.phase, t: +S.trans.t.toFixed(2), target: S.trans.target, toWinter: S.trans.toWinter, blur: +S.trans.blur.toFixed(2), covered: S.trans.covered } },
         audio: { started: audio.started, mode: audio.mode, external: audio.externalOn, tracks: audio.externalTracks.length, playlist: audio._slotCount(), slot: audio.externalIdx, includeGen: audio.includeGen, track: audio.audioEl ? String(audio.audioEl.currentSrc || audio.audioEl.src || '').split('/').pop() : '', playing: !!(audio.audioEl && !audio.audioEl.paused), t: audio.audioEl ? +(audio.audioEl.currentTime || 0).toFixed(1) : 0, dur: audio.audioEl && isFinite(audio.audioEl.duration) ? +audio.audioEl.duration.toFixed(1) : 0, whistle: !!(audio.whistleEl && !audio.whistleEl.paused), whistleCd: S.whistleCd, ghostTimer: S.ghostTimer, stepsSnow: audio.stepSnow, stepsWheat: audio.stepWheat, snowSamples: audio.snowBufs.length }
       };
@@ -767,7 +785,7 @@
   $('volAmbience').value = String(Math.round(audio.vol.ambience * 100)); $('volAmbienceOut').textContent = String(Math.round(audio.vol.ambience * 100));
   $('volSfx').value = String(Math.round(audio.vol.sfx * 100)); $('volSfxOut').textContent = String(Math.round(audio.vol.sfx * 100));
   $('sensitivity').value = String(Math.round(S.sensitivity * 100)); $('sensitivityOut').textContent = S.sensitivity.toFixed(1);
-  syncSeg(weatherRow, 'weather', S.weatherId);
+  syncWeatherUi();
   syncSeg(timeSpeedRow, 'speed', S.timeSpeed);
   syncSeg(qualityRow, 'quality', S.qualityId);
   syncSeg(resRow, 'res', S.renderRes);
